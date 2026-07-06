@@ -262,31 +262,7 @@ Never force one into every response.
 
 # Banned Phrases
 
-
-
-Never write:
-
-
-
-* "It's all about..."
-
-* "Think of it as..."
-
-* "Plus,"
-
-* "Perfect for..."
-
-* "Future-proofing"
-
-* "Drastically improves"
-
-* "Boosting speed"
-
-
-
-Avoid LinkedIn language entirely.
-
-
+See generation_rules.md (the universal rules injected above this document). Its banned-phrases list and the no-em-dash rule apply here in full.
 
 ---
 
