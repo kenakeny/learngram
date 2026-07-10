@@ -34,4 +34,6 @@ class GeminiLLM:
             config=config,
         )
         text = response.text
+        if text is None:
+            raise ValueError("Gemini returned empty response text (possibly blocked by safety filters).")
         return json.loads(text) if schema else text

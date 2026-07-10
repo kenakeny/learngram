@@ -18,9 +18,13 @@ class Settings(BaseSettings):
     llm_rpm: int = 10  # gemini-2.5-flash free tier = 10 RPM
     llm_max_retries: int = 5
 
-    # Embeddings
+    # API
+    cors_origins: str = "http://localhost:3000"
+
+    # Embeddings & RAG
     embedding_provider: str = "gemini"
     embedding_dim: int = 768
+    rag_max_distance: float | None = None
 
     # Ollama
     ollama_base_url: str = "http://localhost:11434"

@@ -5,8 +5,16 @@ import psycopg
 from ..config import settings
 
 
+def _find_seed_dir() -> Path:
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "db" / "seed"
+        if candidate.is_dir():
+            return candidate
+    return Path.cwd() / "db" / "seed"
+
+
 def main() -> None:
-    seed_dir = Path.cwd() / "db" / "seed"
+    seed_dir = _find_seed_dir()
     if not seed_dir.exists():
         print(f"ERROR: seed directory not found at {seed_dir}", file=sys.stderr)
         print("Run this command from the repo root.", file=sys.stderr)

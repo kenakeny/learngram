@@ -5,8 +5,16 @@ import psycopg
 from ..config import settings
 
 
+def _find_migrations_dir() -> Path:
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "db" / "migrations"
+        if candidate.is_dir():
+            return candidate
+    return Path.cwd() / "db" / "migrations"
+
+
 def main() -> None:
-    migrations_dir = Path.cwd() / "db" / "migrations"
+    migrations_dir = _find_migrations_dir()
     if not migrations_dir.exists():
         print(f"ERROR: migrations directory not found at {migrations_dir}", file=sys.stderr)
         print("Run this command from the repo root.", file=sys.stderr)

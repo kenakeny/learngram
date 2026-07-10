@@ -21,9 +21,14 @@ class GeminiEmbeddings:
         self._model = settings.gemini_embed_model
 
     def embed(self, texts: list[str], task: EmbedTask = "document") -> list[list[float]]:
+        if not texts:
+            return []
+        cfg_kwargs: dict = {"task_type": _GEMINI_TASK[task]}
+        if settings.embedding_dim:
+            cfg_kwargs["output_dimensionality"] = settings.embedding_dim
         result = self._client.models.embed_content(
             model=self._model,
             contents=texts,
-            config=self._types.EmbedContentConfig(task_type=_GEMINI_TASK[task]),
+            config=self._types.EmbedContentConfig(**cfg_kwargs),
         )
         return [e.values for e in result.embeddings]
