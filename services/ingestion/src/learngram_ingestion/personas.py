@@ -16,13 +16,25 @@ from learngram_shared.config import settings
 from learngram_shared.embeddings.factory import get_embeddings
 from learngram_shared.llm.factory import get_llm
 
-from .generate import MIN_QUALITY, RateLimiter, _truncate, judge_faithfulness
+from .generate import (
+    MIN_QUALITY,
+    RateLimiter,
+    _truncate,
+    generate_with_retry,
+    judge_faithfulness,
+    load_generation_rules,
+)
 from .retrieval import retrieve_grounding
+
+# Valid DB card_format values are ('pattern', 'analogy', 'meme').
+_STYLE_TO_FORMAT = {
+    "meme": "meme",
+}
 
 # Per-style formatting rules. `headline` -> cards.hook, `body` -> cards.body.
 STYLE_RULES = {
     "oneliner": (
-        "Write exactly ONE confident sentence — the whole post. "
+        "Write exactly ONE confident sentence, the whole post. "
         "`headline` = that single sentence. `body` = \"\" (empty)."
     ),
     "rant": (
@@ -38,21 +50,26 @@ STYLE_RULES = {
     # the feed never shows uncorrected misinformation.
     "meme": (
         "`headline` = a meme caption starting like \"i asked ChatGPT what <concept> is and it said:\". "
-        "`wrong_answer` = the punchline — over-confident, subtly wrong, or obviously copy-pasted. "
+        "`wrong_answer` = the punchline: over-confident, subtly wrong, or obviously copy-pasted. "
         "`correction` = ONE deadpan sentence giving the actually-correct answer. "
         "The correction is shown right under the joke, so it must be genuinely accurate."
     ),
 }
 
-PROMPT = """{voice}
+PROMPT = """{rules}
+
+---
+
+{voice}
 
 You are posting on a developer social feed. Stay fully in character as described above.
+The generation rules at the top are non-negotiable and apply no matter what your character is.
 
 Concept you are posting about: {name}
 What it is: {desc}
 Topic: {topic}
 
-Source facts (retrieved from real docs — stay consistent with these; you may pull a concrete detail):
+Source facts (retrieved from real docs; stay consistent with these, and you may pull a concrete detail):
 {grounding}
 
 Task: write ONE post about this concept, in your voice and your signature format.
@@ -94,6 +111,7 @@ def generate_post(persona: dict, node: dict, grounding: list[dict], llm, limiter
     """
     style = persona["post_style"] if persona["post_style"] in STYLE_RULES else "rant"
     prompt = PROMPT.format(
+        rules=load_generation_rules(),
         voice=persona["voice"],
         name=node["name"],
         desc=node["short_description"],
@@ -111,9 +129,8 @@ def generate_post(persona: dict, node: dict, grounding: list[dict], llm, limiter
         "properties": {f: {"type": "string"} for f in fields},
         "required": sorted(fields - {"body"}),
     }
-    limiter.wait()
     try:
-        result = llm.generate(prompt, schema=schema)
+        result = generate_with_retry(prompt, schema, llm, limiter)
         if not isinstance(result, dict):
             result = json.loads(result)
     except Exception as e:
@@ -142,7 +159,8 @@ def generate_post(persona: dict, node: dict, grounding: list[dict], llm, limiter
     return {"hook": _truncate(headline, 200), "body": body, "judged": judged}
 
 
-def generate_posts_for_nodes(conn, nodes, personas, llm, embeddings, limiter, progress=None) -> int:
+def generate_posts_for_nodes(conn, nodes, personas, llm, embeddings, limiter,
+                             progress=None, regen: bool = False) -> int:
     """For each node x persona, generate one grounded in-character post. Returns count."""
     made = 0
     total = len(nodes) * len(personas)
@@ -174,12 +192,19 @@ def generate_posts_for_nodes(conn, nodes, personas, llm, embeddings, limiter, pr
                 print(f"rejected (faithfulness {quality:.1f}: {issue or 'below threshold'})")
                 continue
 
+            if regen:
+                conn.execute(
+                    "DELETE FROM cards WHERE node_id = %s AND persona_id = %s",
+                    (node_id, p["id"]),
+                )
+
+            card_format = _STYLE_TO_FORMAT.get(p["post_style"], "pattern")
             cur = conn.execute(
                 """
                 INSERT INTO cards (node_id, persona_id, hook, body, format, post_style, source_doc_ids, quality_score)
-                VALUES (%s, %s, %s, %s, 'pattern'::card_format, %s, %s::uuid[], %s)
+                VALUES (%s, %s, %s, %s, %s::card_format, %s, %s::uuid[], %s)
                 """,
-                (node_id, p["id"], post["hook"], post["body"], p["post_style"], source_ids, quality),
+                (node_id, p["id"], post["hook"], post["body"], card_format, p["post_style"], source_ids, quality),
             )
             made += cur.rowcount
             conn.commit()
@@ -226,6 +251,6 @@ def main() -> None:
 
         print(f"Generating persona posts: {len(nodes)} node(s) x {len(personas)} personas "
               f"= {len(nodes) * len(personas)} posts…\n")
-        made = generate_posts_for_nodes(conn, nodes, personas, llm, embeddings, limiter)
+        made = generate_posts_for_nodes(conn, nodes, personas, llm, embeddings, limiter, regen=regen)
 
     print(f"\nDone. {made} persona posts created. Refresh the feed.")

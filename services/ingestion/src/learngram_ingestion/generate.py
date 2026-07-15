@@ -52,7 +52,7 @@ def _is_rate_limit(err: Exception) -> bool:
     return "429" in s or "resource_exhausted" in s or "rate limit" in s or "quota" in s
 
 
-def generate_with_retry(prompt: str, schema: dict, llm, limiter: RateLimiter) -> str | dict:
+def generate_with_retry(prompt: str, schema: dict | None, llm, limiter: RateLimiter) -> str | dict:
     """Call the LLM, respecting the rate limit and retrying on 429/quota errors."""
     for attempt in range(settings.llm_max_retries):
         limiter.wait()
@@ -66,16 +66,28 @@ def generate_with_retry(prompt: str, schema: dict, llm, limiter: RateLimiter) ->
             time.sleep(backoff)
     raise RuntimeError("unreachable")
 
-# The analogy VOICE/STYLE foundation lives in an editable .md that a
-# human-feedback tuning job evolves over time (see tune_analogies.py). We load it
-# at runtime and inject it as {system}. Everything the model MUST emit — the JSON
-# schema, the concept context, and the RAG grounding — stays in code below.
-_SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "analogy_system.md"
+# Prompt foundations live in editable .md files:
+#   generation_rules.md — universal do/don't rules shared by EVERY generation
+#     path (analogy cards here, persona posts in personas.py).
+#   analogy_system.md — the analogy voice/style, which a human-feedback tuning
+#     job evolves over time (see tune_analogies.py).
+# We load them at runtime and inject them as {system}. Everything the model
+# MUST emit — the JSON schema, the concept context, and the RAG grounding —
+# stays in code below.
+_PROMPTS_DIR = Path(__file__).parent / "prompts"
+_RULES_PATH = _PROMPTS_DIR / "generation_rules.md"
+_SYSTEM_PROMPT_PATH = _PROMPTS_DIR / "analogy_system.md"
+
+
+def load_generation_rules() -> str:
+    """Read the universal do/don't rules shared by all generation paths."""
+    return _RULES_PATH.read_text(encoding="utf-8").strip()
 
 
 def load_system_prompt() -> str:
-    """Read the evolving analogy voice/foundation from analogy_system.md."""
-    return _SYSTEM_PROMPT_PATH.read_text(encoding="utf-8").strip()
+    """Universal rules + the evolving analogy voice, as one system block."""
+    voice = _SYSTEM_PROMPT_PATH.read_text(encoding="utf-8").strip()
+    return f"{load_generation_rules()}\n\n---\n\n{voice}"
 
 
 PROMPT_TEMPLATE = """\
@@ -88,14 +100,14 @@ Context (retrieved from the knowledge graph):
 - Related concepts:
 {related_str}
 
-Source facts (retrieved from real technical docs — your explanation MUST be \
+Source facts (retrieved from real technical docs; your explanation MUST be \
 consistent with these and should draw a concrete detail from them):
 {grounding_str}
 
 Given the context above:
 1. Explain it normally in 100 words or less.
 2. Create an absurd analogy from a completely different domain \
-(cooking, dating, gym culture, MMOs, reality TV — anywhere but computing).
+(cooking, dating, gym culture, MMOs, reality TV, anywhere but computing).
 3. Explain why the analogy actually works.
 4. Give a memorable one-line takeaway (ONE sentence, max 100 characters).
 5. Generate a meme caption (max 140 characters, actual meme format, actually funny).
@@ -107,13 +119,13 @@ backends and stops routing to dead ones.", \
 "analogy": "It's the bouncer at a club with five identical dance floors. \
 Everyone lines up at one door, and the bouncer points each person to whichever \
 floor is emptiest. If floor 3 catches fire, he just stops sending people there.", \
-"why_it_works": "The bouncer never dances himself — he only routes. Same with \
+"why_it_works": "The bouncer never dances himself, he only routes. Same with \
 the load balancer: it does no business logic, it just distributes and watches health.", \
 "takeaway": "one entrance, many rooms, and the bouncer never lies about capacity", \
 "meme_caption": "nobody: / my single EC2 instance at 3am during a product launch: \
 it's free real estate"}}
 
-Respond with ONLY a valid JSON object — no markdown, no explanation:
+Respond with ONLY a valid JSON object (no markdown, no explanation):
 {{"explanation": "...", "analogy": "...", "why_it_works": "...", "takeaway": "...", "meme_caption": "..."}}
 """
 
@@ -223,9 +235,26 @@ def judge_faithfulness(content: str, grounding: list[dict], llm, limiter: RateLi
     return score / 10.0, str(result.get("issue", "")).strip()
 
 
+_ABBREV_END = re.compile(r"\b(?:e\.g|i\.e|vs|etc|dr|mr|mrs|ms|prof|st|jr|sr)\.$", re.IGNORECASE)
+
+
+def _first_sentence(text: str) -> str:
+    """Return the first sentence without splitting on common abbreviations like e.g. or Dr."""
+    text = text.strip()
+    if not text:
+        return ""
+    for match in re.finditer(r"[.!?](?:\s+|$)", text):
+        end = match.start() + 1
+        prefix = text[:end]
+        if text[match.start()] == "." and _ABBREV_END.search(prefix):
+            continue
+        return prefix.strip()
+    return text
+
+
 def build_cards(parts: dict) -> list[dict]:
     """Fan the 5 parts into up to 3 feed cards."""
-    analogy_hook = _truncate(parts["analogy"].split(". ")[0], 140)
+    analogy_hook = _truncate(_first_sentence(parts["analogy"]), 140)
     return [
         {"format": "pattern", "hook": _truncate(parts["takeaway"], 140),     "body": parts["explanation"]},
         {"format": "analogy", "hook": analogy_hook,                          "body": f"{parts['analogy']}\n\nWhy it works: {parts['why_it_works']}"},
@@ -233,7 +262,8 @@ def build_cards(parts: dict) -> list[dict]:
     ]
 
 
-def generate_cards_for_nodes(conn, nodes, llm, embeddings, limiter, progress=None) -> tuple[int, int]:
+def generate_cards_for_nodes(conn, nodes, llm, embeddings, limiter,
+                             progress=None, regen: bool = False) -> tuple[int, int]:
     """Generate RAG-grounded cards for each node row.
 
     `nodes` is a list of (id, name, slug, topic, depth_level, short_description).
@@ -298,6 +328,12 @@ def generate_cards_for_nodes(conn, nodes, llm, embeddings, limiter, progress=Non
             print(f"rejected (faithfulness {quality:.1f}: {issue or 'below threshold'})")
             continue
 
+        if regen:
+            conn.execute(
+                "DELETE FROM cards WHERE node_id = %s AND persona_id IS NULL",
+                (node_id,),
+            )
+
         for card in build_cards(parts):
             cur = conn.execute(
                 """
@@ -337,7 +373,7 @@ def main() -> None:
                 """
                 SELECT n.id, n.name, n.slug, n.topic, n.depth_level, n.short_description
                 FROM nodes n
-                WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.node_id = n.id)
+                WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.node_id = n.id AND c.persona_id IS NULL)
                 LIMIT %s
                 """,
                 (limit,),
@@ -348,7 +384,7 @@ def main() -> None:
             return
 
         print(f"Generating cards for {len(nodes)} node(s)…\n")
-        ok, cards = generate_cards_for_nodes(conn, nodes, llm, embeddings, limiter)
+        ok, cards = generate_cards_for_nodes(conn, nodes, llm, embeddings, limiter, regen=regen)
 
     print(f"\nDone. {ok} nodes → {cards} cards.")
     print("Refresh the feed to see them.")

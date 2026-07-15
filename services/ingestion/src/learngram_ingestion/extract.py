@@ -14,6 +14,7 @@ import psycopg
 from learngram_shared.config import settings
 from learngram_shared.llm.factory import get_llm
 
+from .generate import RateLimiter, generate_with_retry
 from .text_utils import chunk as _chunk
 
 RATE_DELAY = 0    # seconds between Ollama calls
@@ -145,11 +146,13 @@ def _validate_edge(e: dict, all_slugs: set[str]) -> str | None:
 
 def process_document(conn: psycopg.Connection, doc_id: uuid.UUID, title: str,
                      text: str, existing_nodes: list[dict], llm,
-                     existing_topics: list[str] | None = None) -> tuple[int, int]:
+                     existing_topics: list[str] | None = None,
+                     limiter: RateLimiter | None = None) -> tuple[int, int]:
     """Extract proposals from one document. Returns (nodes_added, edges_added)."""
     existing_slugs = {n["slug"] for n in existing_nodes}
     node_list_str  = "\n".join(f"  - {n['slug']} ({n['name']})" for n in existing_nodes)
     topic_list_str = "\n".join(f"  - {t}" for t in (existing_topics or [])) or "  (none yet)"
+    limiter = limiter or RateLimiter(settings.llm_rpm)
 
     chunks         = _chunk(text)
     session_slugs  = set(existing_slugs)   # grows as we propose new nodes
@@ -165,11 +168,12 @@ def process_document(conn: psycopg.Connection, doc_id: uuid.UUID, title: str,
         )
 
         try:
-            raw = llm.generate(prompt)
+            raw = generate_with_retry(prompt, None, llm, limiter)
             data = _extract_json(raw if isinstance(raw, str) else json.dumps(raw))
         except Exception as e:
             print(f"LLM/parse error: {e}")
-            time.sleep(RATE_DELAY)
+            if RATE_DELAY > 0:
+                time.sleep(RATE_DELAY)
             continue
 
         proposed_nodes = data.get("new_nodes_proposed") or []
@@ -239,8 +243,9 @@ def main() -> None:
     doc_id  = args[args.index("--doc-id") + 1]    if "--doc-id" in args else None
 
     llm = get_llm()
+    limiter = RateLimiter(settings.llm_rpm)
     model = settings.gemini_gen_model if settings.llm_provider == "gemini" else settings.ollama_gen_model
-    print(f"LLM provider: {settings.llm_provider} / model: {model}")
+    print(f"LLM provider: {settings.llm_provider} / model: {model} ({settings.llm_rpm} rpm)")
 
     with psycopg.connect(settings.database_url) as conn:
         # Load current nodes + topic vocabulary
@@ -262,9 +267,8 @@ def main() -> None:
                 SELECT d.id, d.title, d.cleaned_text
                 FROM documents d
                 WHERE d.cleaned_text IS NOT NULL
-                  AND NOT EXISTS (
-                      SELECT 1 FROM proposals p WHERE p.document_id = d.id
-                  )
+                  AND d.processed_at IS NULL
+                ORDER BY d.ingested_at
                 LIMIT %s
                 """,
                 (limit,),
@@ -283,7 +287,11 @@ def main() -> None:
             if not text:
                 continue
             print(f"  [{doc_id_val}] {title[:70]}")
-            n, e = process_document(conn, doc_id_val, title, text, existing_nodes, llm, existing_topics)
+            n, e = process_document(
+                conn, doc_id_val, title, text, existing_nodes, llm, existing_topics, limiter=limiter
+            )
+            conn.execute("UPDATE documents SET processed_at = NOW() WHERE id = %s", (doc_id_val,))
+            conn.commit()
             total_n += n
             total_e += e
             print(f"    → {n} node proposals, {e} edge proposals\n")

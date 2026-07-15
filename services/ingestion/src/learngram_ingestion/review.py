@@ -28,9 +28,8 @@ from .graph_ops import approve_node, approve_edge
 
 console = Console()
 
-VALID_TOPICS = ["networking", "caching", "databases", "distributed-systems", "consistency", "messaging"]
-VALID_REL    = ["prerequisite_of", "alternative_to", "used_in", "example_of",
-                "trades_off_with", "related_to", "evolved_from"]
+VALID_REL = ["prerequisite_of", "alternative_to", "used_in", "example_of",
+             "trades_off_with", "related_to", "evolved_from"]
 
 
 # ── Display helpers ────────────────────────────────────────────────────────────
@@ -65,18 +64,17 @@ def _render_edge_proposal(payload: dict, doc_title: str, existing_nodes: dict[st
 def _edit_node(payload: dict) -> dict:
     p = dict(payload)
     console.print("\n[dim]Press Enter to keep current value.[/dim]")
-    for field, choices in [
-        ("name",              None),
-        ("slug",              None),
-        ("short_description", None),
-        ("topic",             VALID_TOPICS),
-        ("depth_level",       None),
-    ]:
+    for field in ("name", "slug", "short_description", "topic", "depth_level"):
         current = p.get(field, "")
-        hint    = f" [{', '.join(choices)}]" if choices else ""
-        val     = input(f"  {field}{hint} [{current}]: ").strip()
+        val     = input(f"  {field} [{current}]: ").strip()
         if val:
-            p[field] = int(val) if field == "depth_level" else val
+            if field == "depth_level":
+                try:
+                    p[field] = int(val)
+                except ValueError:
+                    console.print(f"  [yellow]Invalid integer {val!r} — keeping {current!r}.[/yellow]")
+            else:
+                p[field] = val
     return p
 
 
@@ -93,7 +91,13 @@ def _edit_edge(payload: dict) -> dict:
         hint    = f" [{', '.join(choices)}]" if choices else ""
         val     = input(f"  {field}{hint} [{current}]: ").strip()
         if val:
-            p[field] = float(val) if field == "weight" else val
+            if field == "weight":
+                try:
+                    p[field] = float(val)
+                except ValueError:
+                    console.print(f"  [yellow]Invalid number {val!r} — keeping {current!r}.[/yellow]")
+            else:
+                p[field] = val
     return p
 
 

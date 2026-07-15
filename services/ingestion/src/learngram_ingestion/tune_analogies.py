@@ -23,7 +23,7 @@ import psycopg
 from learngram_shared.config import settings
 from learngram_shared.llm.factory import get_llm
 
-from .generate import _SYSTEM_PROMPT_PATH
+from .generate import RateLimiter, _SYSTEM_PROMPT_PATH, generate_with_retry
 
 LEARNED_HEADER = "## Learned preferences (auto-updated from human feedback)"
 _MARKER_COMMENT = "<!-- The tune-analogies job appends distilled"
@@ -71,7 +71,7 @@ def _summarize(feedback: list[dict]) -> str:
     )
 
 
-def distill_lessons(feedback: list[dict], llm) -> list[str]:
+def distill_lessons(feedback: list[dict], llm, limiter: RateLimiter | None = None) -> list[str]:
     """Ask the LLM for 3-8 concrete, additive style lessons grounded in feedback."""
     digest = _summarize(feedback)
     prompt = f"""\
@@ -93,14 +93,17 @@ Respond with ONLY a JSON array of strings, e.g.:
 ["Lean into gym-culture analogies — they got the most up-votes", "Avoid restating the definition in the analogy opener"]
 """
     schema = {"type": "array", "items": {"type": "string"}}
-    result = llm.generate(prompt, schema=schema)
+    limiter = limiter or RateLimiter(settings.llm_rpm)
+    result = generate_with_retry(prompt, schema, llm, limiter)
     if isinstance(result, str):
         result = json.loads(result)
     if isinstance(result, dict):  # some providers wrap arrays
-        for v in result.values():
-            if isinstance(v, list):
-                result = v
-                break
+        wrapped = next((v for v in result.values() if isinstance(v, list)), None)
+        if wrapped is None:
+            return []
+        result = wrapped
+    if not isinstance(result, list):
+        return []
     lessons = [str(x).strip() for x in result if str(x).strip()]
     return lessons[:8]
 
@@ -167,7 +170,8 @@ def main() -> None:
           f"{sum(f['rating'] == 'down' for f in feedback)} down)…\n")
 
     llm = get_llm()
-    new_lessons = distill_lessons(feedback, llm)
+    limiter = RateLimiter(settings.llm_rpm)
+    new_lessons = distill_lessons(feedback, llm, limiter=limiter)
 
     print("Proposed lessons:")
     for l in new_lessons:

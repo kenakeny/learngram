@@ -5,6 +5,7 @@ Given a node, embed a short query (name + description) and pull the nearest
 the card generator must not contradict, and their document ids are recorded on
 the card as provenance.
 """
+from learngram_shared.config import settings
 from learngram_shared.vectors import to_pgvector
 
 # Cosine distance ranges 0 (identical) .. 2 (opposite). Chunks beyond this are
@@ -13,18 +14,30 @@ from learngram_shared.vectors import to_pgvector
 # Calibrated empirically (2026-07, nomic-embed-text WITH search_query/
 # search_document prefixes, 120 sampled nodes): the 4th-best true match sits at
 # p90 = 0.304 while a random chunk sits at p10 = 0.371 — 0.34 falls in the gap.
-# Recalibrate if the embedding model or prefixing changes: measure top-4 vs
-# random-chunk distances and pick a value between the two distributions.
+# Gemini embeddings have a wider cosine distance range, so they default to 0.50
+# unless RAG_MAX_DISTANCE is explicitly set in .env.
 MAX_DISTANCE = 0.34
+_PROVIDER_DEFAULTS = {
+    "ollama": 0.34,
+    "gemini": 0.50,
+}
+
+
+def default_max_distance() -> float:
+    """Resolve the active RAG cosine distance threshold from settings/provider."""
+    if settings.rag_max_distance is not None:
+        return settings.rag_max_distance
+    return _PROVIDER_DEFAULTS.get(settings.embedding_provider, MAX_DISTANCE)
 
 
 def retrieve_grounding(conn, embeddings, node: dict, k: int = 4,
-                       max_distance: float = MAX_DISTANCE) -> list[dict]:
+                       max_distance: float | None = None) -> list[dict]:
     """Return up to `k` grounding chunks for a node, nearest first.
 
     Each item: {content, document_id, title, source_url, distance}.
     Returns [] when nothing relevant is indexed (e.g. no documents ingested yet).
     """
+    threshold = default_max_distance() if max_distance is None else max_distance
     query = f"{node['name']}. {node['short_description']}"
     qvec = to_pgvector(embeddings.embed([query], task="query")[0])
 
@@ -50,5 +63,5 @@ def retrieve_grounding(conn, embeddings, node: dict, k: int = 4,
             "distance": float(r[4]),
         }
         for r in rows
-        if float(r[4]) <= max_distance
+        if float(r[4]) <= threshold
     ]

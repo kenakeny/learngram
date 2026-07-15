@@ -13,7 +13,7 @@ from learngram_shared.llm.factory import get_llm
 from .embed import chunk_documents, embed_chunks, embed_nodes
 from .extract import load_existing_topics, process_document
 from .generate import RateLimiter
-from .graph_ops import auto_approve_document
+from .graph_ops import auto_approve_edges, auto_approve_nodes
 from .personas import generate_posts_for_nodes, load_personas
 
 
@@ -32,8 +32,10 @@ def run_pipeline(conn, doc_ids: list, progress=None) -> dict:
     embeddings = get_embeddings()
     limiter = RateLimiter(settings.llm_rpm)
 
-    # 1. Extract concepts from each document and promote them into the graph.
+    # 1. Extract concepts from each document and promote nodes first (pass 1)
+    # so subsequent documents see newly added concepts and avoid duplicates.
     nodes_added = edges_added = 0
+    processed_doc_ids: list = []
     for doc_id in doc_ids:
         row = conn.execute(
             "SELECT title, cleaned_text FROM documents WHERE id = %s", (doc_id,)
@@ -48,17 +50,22 @@ def run_pipeline(conn, doc_ids: list, progress=None) -> dict:
         ]
         existing_topics = load_existing_topics(conn)
         progress("extract", f"reading {title[:50]}")
-        process_document(conn, doc_id, title, text, existing, llm, existing_topics)
+        process_document(conn, doc_id, title, text, existing, llm, existing_topics, limiter=limiter)
 
-        progress("approve", f"building graph from {title[:50]}")
-        n, e = auto_approve_document(conn, doc_id)
-        nodes_added += n
-        edges_added += e
+        progress("approve", f"promoting concepts from {title[:50]}")
+        nodes_added += auto_approve_nodes(conn, doc_id)
+        processed_doc_ids.append(doc_id)
 
         # Mark processed so an interrupted run can resume where it left off
         # (even when the document yielded zero proposals).
         conn.execute("UPDATE documents SET processed_at = NOW() WHERE id = %s", (doc_id,))
         conn.commit()
+
+    # Pass 2: promote all pending edges across the batch now that every node exists.
+    if processed_doc_ids:
+        progress("approve", f"linking edges across {len(processed_doc_ids)} document(s)")
+        for doc_id in processed_doc_ids:
+            edges_added += auto_approve_edges(conn, doc_id)
 
     # 2. Embed new nodes + chunk/embed the new documents (needed for RAG grounding).
     progress("embed", "embedding concepts and sources")

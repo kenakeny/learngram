@@ -46,7 +46,14 @@ def main(limit: int = 20) -> None:
         for feed_name, feed_url in RSS_FEEDS:
             print(f"\nFeed: {feed_name} …", flush=True)
             try:
-                feed = feedparser.parse(feed_url)
+                resp = httpx.get(
+                    feed_url,
+                    follow_redirects=True,
+                    timeout=15,
+                    headers={"User-Agent": "learngram-ingestion/0.1"},
+                )
+                resp.raise_for_status()
+                feed = feedparser.parse(resp.text)
             except Exception as e:
                 print(f"  ERROR parsing feed: {e}")
                 continue

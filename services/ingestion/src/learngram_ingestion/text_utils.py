@@ -11,21 +11,25 @@ _TOPIC_KEYS: list[tuple[str, list[str]]] = [
     ("caching",             ["cache", "redis", "memcached", "eviction", "bloom filter"]),
     ("databases",           ["database", "sql", "nosql", "sharding", "replication", "index", "b-tree", "storage"]),
     ("distributed-systems", ["distributed", "cap theorem", "cap", "consistent hashing", "consensus",
-                             "raft", "paxos", "fault tolerance", "scalab"]),
+                             "raft", "paxos", "fault tolerance", "scalable", "scalability"]),
     ("consistency",         ["acid", "base", "eventual consistency", "strong consistency", "idempotent",
                              "consistency", "eventual", "transaction"]),
     ("messaging",           ["queue", "kafka", "pub/sub", "message broker", "backpressure", "stream", "message"]),
 ]
 
+_TOPIC_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (topic, re.compile("|".join(rf"\b{re.escape(k)}\b" for k in kws), re.IGNORECASE))
+    for topic, kws in _TOPIC_KEYS
+]
+
 
 def detect_topics(text: str, default: list[str] | None = None) -> list[str]:
-    """Return the topics whose keywords appear in `text`.
+    """Return the topics whose keywords appear as whole words/phrases in `text`.
 
     `default` is returned when nothing matches (primer wanted
     ['distributed-systems']; blogs wanted [] to drop off-topic posts).
     """
-    lower = text.lower()
-    hits = [topic for topic, kws in _TOPIC_KEYS if any(k in lower for k in kws)]
+    hits = [topic for topic, pat in _TOPIC_PATTERNS if pat.search(text)]
     return hits or (default or [])
 
 
