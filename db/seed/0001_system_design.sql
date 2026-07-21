@@ -42,7 +42,8 @@ INSERT INTO nodes (name, slug, short_description, topic, depth_level) VALUES
     ('Message Queue',       'message-queue',     'Asynchronous buffer that decouples producers from consumers, enabling load leveling, retries, and independent scaling.',                                  'messaging', 1),
     ('Kafka',               'kafka',             'Distributed log-structured broker that stores messages durably on disk in topics, enabling high-throughput ingestion and event replay.',                   'messaging', 2),
     ('Pub/Sub',             'pub-sub',           'Messaging pattern where publishers broadcast to topics and any number of independent subscribers receive each message asynchronously.',                    'messaging', 2),
-    ('Backpressure',        'backpressure',      'Flow-control mechanism that slows producers when consumers cannot keep pace, preventing unbounded memory growth and cascading failures.',                  'messaging', 3);
+    ('Backpressure',        'backpressure',      'Flow-control mechanism that slows producers when consumers cannot keep pace, preventing unbounded memory growth and cascading failures.',                  'messaging', 3)
+ON CONFLICT (slug) DO NOTHING;
 
 -- Edges (subqueries on slug avoid hardcoded UUIDs)
 INSERT INTO edges (from_node_id, to_node_id, relationship_type, weight) VALUES
@@ -94,4 +95,5 @@ INSERT INTO edges (from_node_id, to_node_id, relationship_type, weight) VALUES
     ((SELECT id FROM nodes WHERE slug='consistent-hashing'),  (SELECT id FROM nodes WHERE slug='load-balancer'),        'used_in',        0.9),
     ((SELECT id FROM nodes WHERE slug='bloom-filter'),        (SELECT id FROM nodes WHERE slug='database-index'),       'related_to',     0.7),
     ((SELECT id FROM nodes WHERE slug='cap-theorem'),         (SELECT id FROM nodes WHERE slug='acid'),                 'related_to',     0.8),
-    ((SELECT id FROM nodes WHERE slug='cap-theorem'),         (SELECT id FROM nodes WHERE slug='eventual-consistency'), 'prerequisite_of',1.0);
+    ((SELECT id FROM nodes WHERE slug='cap-theorem'),         (SELECT id FROM nodes WHERE slug='eventual-consistency'), 'prerequisite_of',1.0)
+ON CONFLICT (from_node_id, to_node_id, relationship_type) DO NOTHING;
