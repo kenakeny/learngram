@@ -1,16 +1,19 @@
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from learngram_shared.db.pool import get_pool
 
 router = APIRouter()
 
 
 @router.get("/health")
-async def health() -> dict:
+def health():
     try:
         pool = get_pool()
         with pool.connection() as conn:
             conn.execute("SELECT 1")
-        db_ok = True
+        return {"status": "ok", "db": True}
     except Exception:
-        db_ok = False
-    return {"status": "ok", "db": db_ok}
+        return JSONResponse(
+            status_code=503,
+            content={"status": "degraded", "db": False},
+        )

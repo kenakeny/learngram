@@ -16,11 +16,12 @@ router = APIRouter()
 
 
 @router.post("/feedback", response_model=FeedbackResponse)
-async def create_feedback(req: FeedbackRequest) -> FeedbackResponse:
+def create_feedback(req: FeedbackRequest) -> FeedbackResponse:
     pool = get_pool()
+    card_id_str = str(req.card_id)
     with pool.connection() as conn:
         card = conn.execute(
-            "SELECT node_id FROM cards WHERE id = %s", (req.card_id,)
+            "SELECT node_id FROM cards WHERE id = %s", (card_id_str,)
         ).fetchone()
         if not card:
             raise HTTPException(status_code=404, detail="card not found")
@@ -32,12 +33,12 @@ async def create_feedback(req: FeedbackRequest) -> FeedbackResponse:
             VALUES (%s, %s, %s, %s)
             RETURNING id
             """,
-            (req.card_id, node_id, req.rating, req.comment),
+            (card_id_str, node_id, req.rating, req.comment),
         ).fetchone()
 
     return FeedbackResponse(
         id=str(row[0]),
-        card_id=req.card_id,
+        card_id=card_id_str,
         node_id=str(node_id) if node_id else None,
         rating=req.rating,
     )
