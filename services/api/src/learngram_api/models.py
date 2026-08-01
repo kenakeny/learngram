@@ -1,10 +1,11 @@
 from typing import Literal, Optional
+from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class FeedbackRequest(BaseModel):
-    card_id: str
+    card_id: UUID
     rating: Literal["up", "down"]
     comment: Optional[str] = None
 
@@ -14,6 +15,27 @@ class FeedbackResponse(BaseModel):
     card_id: str
     node_id: Optional[str] = None
     rating: str
+
+
+class InteractionRequest(BaseModel):
+    node_id: UUID
+    card_id: Optional[UUID] = None
+    event_type: Literal["view", "linger", "save", "not_interested", "go_deeper"]
+    dwell_ms: Optional[int] = Field(default=None, ge=0)
+    linger_ms: Optional[int] = Field(default=None, ge=0)
+
+
+class InteractionResponse(BaseModel):
+    id: str
+    node_id: str
+    card_id: Optional[str] = None
+    event_type: str
+    dwell_ms: Optional[int] = None
+
+
+class SaveToggleResponse(BaseModel):
+    card_id: str
+    saved: bool
 
 
 class FeedCard(BaseModel):
@@ -31,21 +53,40 @@ class FeedCard(BaseModel):
     persona_name: Optional[str] = None
     persona_color: Optional[str] = None
     persona_emoji: Optional[str] = None
+    # Engagement & feedback state
+    saved: bool = False
+    user_rating: Optional[Literal["up", "down"]] = None
+    upvotes: int = 0
+    downvotes: int = 0
+
+
+class TopicCount(BaseModel):
+    topic: str
+    cards: int
+    nodes: int
 
 
 class Persona(BaseModel):
+    id: str
     slug: str
+    handle: str
     display_name: str
     bio: str
     post_style: str
     accent_color: str
+    avatar_color: str
     avatar_emoji: str
     posts: int
+    post_count: int
 
 
 class FeedResponse(BaseModel):
+    items: list[FeedCard]
     cards: list[FeedCard]
-    seed: int
+    next_offset: Optional[int] = None
+    has_more: bool = False
+    total: int = 0
+    seed: int = 0
 
 
 class GraphNode(BaseModel):
@@ -66,6 +107,50 @@ class GraphEdge(BaseModel):
 class GraphResponse(BaseModel):
     nodes: list[GraphNode]
     edges: list[GraphEdge]
+
+
+class NodeSummary(BaseModel):
+    id: str
+    name: str
+    slug: str
+    short_description: str
+    topic: str
+    depth_level: int
+
+
+class NeighborNode(BaseModel):
+    id: str
+    slug: str
+    name: str
+    topic: str
+    short_description: str
+    depth_level: int
+    relationship_type: str
+    weight: float
+    direction: Literal["incoming", "outgoing"]
+
+
+class SourceDocument(BaseModel):
+    id: str
+    title: str
+    source_url: str
+    source_type: str
+    relevance_score: float = 1.0
+
+
+class NodeDetailResponse(BaseModel):
+    node: NodeSummary
+    prerequisites: list[NeighborNode]
+    next_concepts: list[NeighborNode]
+    related: list[NeighborNode]
+    cards: list[FeedCard]
+    sources: list[SourceDocument]
+
+
+class SearchResponse(BaseModel):
+    query: str
+    nodes: list[NodeSummary]
+    cards: list[FeedCard]
 
 
 class IngestJob(BaseModel):
