@@ -27,20 +27,20 @@
 
 /* ── Tweet card ─────────────────────────────────────────────── */
 .tweet-card {
-  cursor: pointer;
   transition: background 0.1s;
 }
 .tweet-card:hover { background: var(--surface); }
 
 /* ── Engage button ──────────────────────────────────────────── */
 .engage-btn {
-  display: flex; align-items: center; gap: 6px;
+  display: inline-flex; align-items: center; gap: 5px;
   padding: 6px 8px; border-radius: 99px;
   color: var(--text-muted); font-size: 13px;
   background: none; border: none; cursor: pointer;
   transition: color 0.15s, background 0.15s;
 }
 .engage-btn:hover { color: var(--text); background: var(--surface-2); }
+.engage-btn:disabled { opacity: 0.5; cursor: default; }
 
 /* ── Feed scroll (center column inner) ─────────────────────── */
 .feed-scroll {
@@ -50,23 +50,6 @@
   scrollbar-width: none;
 }
 .feed-scroll::-webkit-scrollbar { display: none; }
-
-/* ── Tab header ─────────────────────────────────────────────── */
-.feed-tab {
-  flex: 1; display: flex; align-items: center; justify-content: center;
-  height: 52px; font-size: 15px; font-weight: 500;
-  border: none; background: none; cursor: pointer;
-  color: var(--text-muted); position: relative;
-  transition: color 0.15s, background 0.15s;
-}
-.feed-tab:hover { background: var(--surface); color: var(--text); }
-.feed-tab.active { color: var(--text); font-weight: 700; }
-.feed-tab.active::after {
-  content: "";
-  position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
-  width: 64px; height: 3px; border-radius: 99px;
-  background: var(--text);
-}
 
 /* ── Nav rail ───────────────────────────────────────────────── */
 .nav-item-rail {
@@ -88,19 +71,36 @@
   margin-bottom: 16px;
 }
 .sidebar-card-header {
-  padding: 16px;
-  font-size: 20px; font-weight: 800;
+  padding: 14px 16px;
+  font-size: 18px; font-weight: 800;
   color: var(--text);
 }
 .sidebar-row {
+  display: block;
+  width: 100%;
+  text-align: left;
   padding: 12px 16px;
   border-top: 1px solid var(--border);
+  text-decoration: none;
+  color: inherit;
   transition: background 0.1s;
   cursor: pointer;
 }
 .sidebar-row:hover { background: var(--surface-2); }
 
-/* ── Bottom nav: mobile only ────────────────────────────────── */
+/* ── Spinner ────────────────────────────────────────────────── */
+.spin {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Mobile bottom-nav spacing & visibility ─────────────────── */
+.mobile-safe-bottom {
+  padding-bottom: 72px;
+}
 @media (min-width: 768px) {
   .bottom-nav-mobile { display: none !important; }
+  .mobile-safe-bottom { padding-bottom: 0; }
 }
