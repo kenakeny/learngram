@@ -1,37 +1,55 @@
-import { type CardData } from "@/components/feed-card";
+import { fetchFeed, fetchTopics } from "@/lib/api";
+import type { FeedResponse, SortMode, TopicCount } from "@/lib/types";
 import { TopicTabs } from "@/components/topic-tabs";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const VALID_SORTS = new Set<SortMode>(["ranked", "recent", "random"]);
 
-interface TopicCount {
-  topic: string;
-  cards: number;
-  nodes: number;
+function parseSort(raw?: string): SortMode {
+  return raw && VALID_SORTS.has(raw as SortMode) ? (raw as SortMode) : "ranked";
 }
 
-async function getFeed(): Promise<CardData[]> {
-  try {
-    const res = await fetch(`${API}/feed?limit=20`, { cache: "no-store" });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.cards ?? [];
-  } catch {
-    return [];
+export default async function Home({
+  searchParams,
+}: {
+  searchParams: Promise<{ topic?: string; persona?: string; sort?: string }>;
+}) {
+  const sp = await searchParams;
+  const topic = sp.topic?.trim() || null;
+  const persona = sp.persona?.trim() || null;
+  const sort = parseSort(sp.sort);
+
+  let initialFeed: FeedResponse = {
+    items: [],
+    next_offset: null,
+    has_more: false,
+    total: 0,
+  };
+  let initialTopics: TopicCount[] = [];
+  let apiError = false;
+
+  const [feedResult, topicsResult] = await Promise.allSettled([
+    fetchFeed({ limit: 20, offset: 0, sort, topic, persona }),
+    fetchTopics(),
+  ]);
+
+  if (feedResult.status === "fulfilled") {
+    initialFeed = feedResult.value;
+  } else {
+    apiError = true;
   }
-}
 
-async function getTopics(): Promise<TopicCount[]> {
-  try {
-    const res = await fetch(`${API}/topics`, { cache: "no-store" });
-    if (!res.ok) return [];
-    return await res.json();
-  } catch {
-    return [];
+  if (topicsResult.status === "fulfilled") {
+    initialTopics = topicsResult.value;
   }
-}
 
-export default async function Home() {
-  const [cards, topics] = await Promise.all([getFeed(), getTopics()]);
-
-  return <TopicTabs initialCards={cards} initialTopics={topics} />;
+  return (
+    <TopicTabs
+      initialFeed={initialFeed}
+      initialTopics={initialTopics}
+      initialTopic={topic}
+      initialPersona={persona}
+      initialSort={sort}
+      initialApiError={apiError}
+    />
+  );
 }
