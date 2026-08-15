@@ -1,0 +1,459 @@
+"""Comprehensive API tests using FastAPI TestClient with a mocked DB pool."""
+from contextlib import contextmanager
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from learngram_api.main import app
+from learngram_api.routes import (
+    feed as feed_route,
+    feedback as feedback_route,
+    graph as graph_route,
+    health as health_route,
+    ingest as ingest_route,
+    interactions as interactions_route,
+    nodes as nodes_route,
+    search as search_route,
+)
+
+
+class FakeCursor:
+    def __init__(self, rows: list[tuple[Any, ...]] | None = None):
+        self._rows = rows if rows is not None else []
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class FakeConn:
+    def __init__(self, responses: list[list[tuple[Any, ...]]]):
+        self._responses = list(responses)
+        self.executed: list[tuple[str, Any]] = []
+
+    def execute(self, sql: str, params: Any = None) -> FakeCursor:
+        self.executed.append((sql, params))
+        if not self._responses:
+            return FakeCursor([])
+        return FakeCursor(self._responses.pop(0))
+
+
+class FakePool:
+    def __init__(self, conn: FakeConn | None = None, error: Exception | None = None):
+        self.conn = conn or FakeConn([])
+        self.error = error
+
+    @contextmanager
+    def connection(self):
+        if self.error is not None:
+            raise self.error
+        yield self.conn
+
+
+def _patch_all_pools(monkeypatch, pool: FakePool) -> None:
+    for mod in (
+        health_route,
+        feed_route,
+        feedback_route,
+        graph_route,
+        ingest_route,
+        interactions_route,
+        nodes_route,
+        search_route,
+    ):
+        monkeypatch.setattr(mod, "get_pool", lambda _p=pool: _p)
+
+
+def _sample_card_row(
+    card_id: str | None = None,
+    node_id: str | None = None,
+    slug: str = "raft",
+    topic: str = "distributed-systems",
+    saved: bool = False,
+    user_rating: str | None = None,
+    upvotes: int = 2,
+    downvotes: int = 0,
+) -> tuple[Any, ...]:
+    return (
+        card_id or str(uuid4()),
+        node_id or str(uuid4()),
+        slug,
+        topic,
+        "Raft is just leader election + log replication.",
+        "Stop mystifying consensus.",
+        "pattern",
+        "rant",
+        "exhausted-senior",
+        "Marcus",
+        "#8a94a6",
+        "😮‍💨",
+        "Raft",
+        saved,
+        user_rating,
+        upvotes,
+        downvotes,
+    )
+
+
+@pytest.fixture
+def client(monkeypatch):
+    # Prevent lifespan from opening a real Postgres connection during tests
+    monkeypatch.setattr("learngram_api.main.get_pool", lambda: FakePool())
+    monkeypatch.setattr("learngram_api.main.close_pool", lambda: None)
+    with TestClient(app) as c:
+        yield c
+
+
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+def test_health_ok(client, monkeypatch):
+    pool = FakePool(FakeConn([[(1,)]]))
+    _patch_all_pools(monkeypatch, pool)
+    res = client.get("/health")
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok", "db": True}
+
+
+def test_health_degraded_returns_503(client, monkeypatch):
+    pool = FakePool(error=RuntimeError("db down"))
+    _patch_all_pools(monkeypatch, pool)
+    res = client.get("/health")
+    assert res.status_code == 503
+    assert res.json() == {"status": "degraded", "db": False}
+
+
+# ---------------------------------------------------------------------------
+# Feed, Topics, Personas
+# ---------------------------------------------------------------------------
+def test_feed_ranked_and_pagination(client, monkeypatch):
+    c1 = _sample_card_row(saved=True, user_rating="up", upvotes=5, downvotes=1)
+    c2 = _sample_card_row(slug="paxos", saved=False, user_rating=None, upvotes=1, downvotes=0)
+    conn = FakeConn([
+        [(10,)],          # card_count
+        [(True,)],        # has_persona
+        [(5,)],           # total matching
+        [c1, c2],         # page rows
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn))
+
+    res = client.get("/feed?limit=2&offset=0&sort=ranked&topic=distributed-systems")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total"] == 5
+    assert body["has_more"] is True
+    assert body["next_offset"] == 2
+    assert len(body["items"]) == 2
+    assert body["cards"] == body["items"]
+    assert body["items"][0]["saved"] is True
+    assert body["items"][0]["user_rating"] == "up"
+    assert body["items"][0]["upvotes"] == 5
+    assert body["items"][0]["downvotes"] == 1
+    # Verify ranked SQL uses ranking CTEs and deterministic tie-breaker
+    main_sql = conn.executed[3][0]
+    assert "engaged_nodes" in main_sql
+    assert "not_int" in main_sql
+    assert "c.id DESC" in main_sql
+
+
+def test_feed_recent_and_seeded_random(client, monkeypatch):
+    c1 = _sample_card_row()
+    # recent
+    conn_recent = FakeConn([[(1,)], [(True,)], [(1,)], [c1]])
+    _patch_all_pools(monkeypatch, FakePool(conn_recent))
+    res = client.get("/feed?sort=recent&limit=10&offset=0")
+    assert res.status_code == 200
+    assert res.json()["has_more"] is False
+    assert res.json()["next_offset"] is None
+    assert "ORDER BY c.created_at DESC, c.id DESC" in conn_recent.executed[3][0]
+
+    # random with seed
+    conn_rand = FakeConn([[(1,)], [(True,)], [(1,)], [c1]])
+    _patch_all_pools(monkeypatch, FakePool(conn_rand))
+    res = client.get("/feed?sort=random&seed=42&limit=10&offset=0")
+    assert res.status_code == 200
+    assert res.json()["seed"] == 42
+    assert "md5(c.id::text || %s)" in conn_rand.executed[3][0]
+    assert "42" in conn_rand.executed[3][1]
+
+
+def test_feed_saved_filter_and_empty_fallback(client, monkeypatch):
+    c1 = _sample_card_row(saved=True)
+    conn = FakeConn([[(5,)], [(True,)], [(1,)], [c1]])
+    _patch_all_pools(monkeypatch, FakePool(conn))
+    res = client.get("/feed?saved=true&post_style=rant")
+    assert res.status_code == 200
+    assert len(res.json()["items"]) == 1
+    assert "event_type = 'save'" in conn.executed[2][0]
+    assert "c.post_style = %s" in conn.executed[2][0]
+
+    # Empty cards table + saved=true -> empty response
+    conn_empty = FakeConn([[(0,)]])
+    _patch_all_pools(monkeypatch, FakePool(conn_empty))
+    res = client.get("/feed?saved=true")
+    assert res.status_code == 200
+    assert res.json()["items"] == []
+    assert res.json()["total"] == 0
+
+
+def test_topics_and_personas(client, monkeypatch):
+    conn_topics = FakeConn([
+        [(True,)],  # has_persona
+        [("caching", 4, 4), ("networking", 2, 7)],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn_topics))
+    res = client.get("/topics")
+    assert res.status_code == 200
+    assert res.json() == [
+        {"topic": "caching", "cards": 4, "nodes": 4},
+        {"topic": "networking", "cards": 2, "nodes": 7},
+    ]
+    assert "c.persona_id IS NOT NULL" in conn_topics.executed[1][0]
+
+    pid = str(uuid4())
+    conn_personas = FakeConn([
+        [(pid, "exhausted-senior", "Marcus", "tired", "rant", "#8a94a6", "😮‍💨", 12)]
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn_personas))
+    res = client.get("/personas")
+    assert res.status_code == 200
+    p = res.json()[0]
+    assert p["id"] == pid
+    assert p["slug"] == "exhausted-senior"
+    assert p["handle"] == "exhausted-senior"
+    assert p["avatar_color"] == "#8a94a6"
+    assert p["posts"] == 12
+    assert p["post_count"] == 12
+    assert "c.quality_score >= %s" in conn_personas.executed[0][0]
+
+
+# ---------------------------------------------------------------------------
+# Feedback
+# ---------------------------------------------------------------------------
+def test_feedback_validation_and_creation(client, monkeypatch):
+    # Invalid UUID -> 422 (not 500)
+    res = client.post("/feedback", json={"card_id": "not-a-uuid", "rating": "up"})
+    assert res.status_code == 422
+
+    # Card not found -> 404
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[]])))
+    res = client.post("/feedback", json={"card_id": str(uuid4()), "rating": "up"})
+    assert res.status_code == 404
+
+    # Success -> 200
+    card_id = str(uuid4())
+    node_id = str(uuid4())
+    fb_id = str(uuid4())
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[(node_id,)], [(fb_id,)]])))
+    res = client.post("/feedback", json={"card_id": card_id, "rating": "down", "comment": "too vague"})
+    assert res.status_code == 200
+    assert res.json() == {
+        "id": fb_id,
+        "card_id": card_id,
+        "node_id": node_id,
+        "rating": "down",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ingest
+# ---------------------------------------------------------------------------
+def test_ingest_validation_upload_and_listing(client, monkeypatch):
+    # Unsupported extension -> 400
+    res = client.post("/ingest", files={"file": ("evil.exe", b"MZ...", "application/octet-stream")})
+    assert res.status_code == 400
+
+    # Empty file -> 400
+    res = client.post("/ingest", files={"file": ("notes.md", b"", "text/markdown")})
+    assert res.status_code == 400
+
+    # Oversized file -> 413
+    monkeypatch.setattr(ingest_route, "MAX_UPLOAD_BYTES", 10)
+    res = client.post("/ingest", files={"file": ("big.md", b"0123456789abcdef", "text/markdown")})
+    assert res.status_code == 413
+
+    # Valid upload -> 200 (stub background runner)
+    monkeypatch.setattr(ingest_route, "MAX_UPLOAD_BYTES", 25 * 1024 * 1024)
+    ran = []
+    monkeypatch.setattr(ingest_route, "_run_job", lambda jid, fn, data: ran.append((jid, fn, len(data))))
+    job_id = str(uuid4())
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[(job_id,)]])))
+    res = client.post("/ingest", files={"file": ("notes.md", b"# Distributed Systems", "text/markdown")})
+    assert res.status_code == 200
+    assert res.json() == {"job_id": job_id, "filename": "notes.md"}
+    assert ran == [(job_id, "notes.md", 21)]
+
+    # GET /ingest list
+    _patch_all_pools(
+        monkeypatch,
+        FakePool(FakeConn([[(job_id, "notes.md", "done", "done", "+2 concepts", 2, 4)]])),
+    )
+    res = client.get("/ingest")
+    assert res.status_code == 200
+    assert len(res.json()) == 1
+    assert res.json()[0]["id"] == job_id
+
+    # GET /ingest/{job_id} invalid UUID -> 422
+    res = client.get("/ingest/not-a-uuid")
+    assert res.status_code == 422
+
+    # GET /ingest/{job_id} not found -> 404
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[]])))
+    res = client.get(f"/ingest/{uuid4()}")
+    assert res.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Interactions & Save Toggle
+# ---------------------------------------------------------------------------
+def test_interactions_and_save_toggle(client, monkeypatch):
+    # Invalid UUID -> 422
+    res = client.post("/interactions", json={"node_id": "bad", "event_type": "go_deeper"})
+    assert res.status_code == 422
+
+    # Missing node -> 404
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[]])))
+    res = client.post("/interactions", json={"node_id": str(uuid4()), "event_type": "go_deeper"})
+    assert res.status_code == 404
+
+    # Valid interaction -> 200
+    node_id = str(uuid4())
+    card_id = str(uuid4())
+    inter_id = str(uuid4())
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[(node_id,)], [(card_id,)], [(inter_id,)]])))
+    res = client.post(
+        "/interactions",
+        json={"node_id": node_id, "card_id": card_id, "event_type": "linger", "dwell_ms": 4200},
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "id": inter_id,
+        "node_id": node_id,
+        "card_id": card_id,
+        "event_type": "linger",
+        "dwell_ms": 4200,
+    }
+
+    # Save toggle: invalid UUID -> 422
+    res = client.post("/cards/bad-uuid/save")
+    assert res.status_code == 422
+
+    # Save toggle: not saved yet -> saved=True
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[(node_id,)], [], []])))
+    res = client.post(f"/cards/{card_id}/save")
+    assert res.status_code == 200
+    assert res.json() == {"card_id": card_id, "saved": True}
+
+    # Save toggle: already saved -> saved=False
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[(node_id,)], [(str(uuid4()),)], []])))
+    res = client.post(f"/cards/{card_id}/save")
+    assert res.status_code == 200
+    assert res.json() == {"card_id": card_id, "saved": False}
+
+
+# ---------------------------------------------------------------------------
+# Rabbit Hole: GET /nodes/{slug}
+# ---------------------------------------------------------------------------
+def test_node_detail_classification_and_lookup(client, monkeypatch):
+    # Not found -> 404
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[]])))
+    res = client.get("/nodes/does-not-exist")
+    assert res.status_code == 404
+
+    node_id = str(uuid4())
+    prereq_id = str(uuid4())
+    next_id = str(uuid4())
+    rel_id = str(uuid4())
+    doc_id = str(uuid4())
+    card_row = _sample_card_row(node_id=node_id, slug="raft", saved=True, user_rating="up")
+
+    conn = FakeConn([
+        # Node lookup
+        [(node_id, "Raft", "raft", "Understandable consensus.", "distributed-systems", 4)],
+        # Adjacent edges (outgoing + incoming)
+        [
+            # incoming prerequisite_of -> prerequisite
+            (prereq_id, "consensus", "Consensus", "distributed-systems", "Agreement.", 3, "prerequisite_of", 1.0, "incoming"),
+            # incoming example_of -> next_concept
+            (next_id, "multi-raft", "Multi-Raft", "distributed-systems", "Sharded Raft.", 5, "example_of", 1.1, "incoming"),
+            # outgoing alternative_to -> related
+            (rel_id, "paxos", "Paxos", "distributed-systems", "Classic consensus.", 5, "alternative_to", 1.0, "outgoing"),
+        ],
+        # Cards for node
+        [card_row],
+        # Linked source documents
+        [(doc_id, "Raft Paper", "https://raft.github.io/raft.pdf", "arxiv", 0.95)],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn))
+
+    res = client.get("/nodes/raft")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["node"]["slug"] == "raft"
+    assert [n["slug"] for n in body["prerequisites"]] == ["consensus"]
+    assert [n["slug"] for n in body["next_concepts"]] == ["multi-raft"]
+    assert [n["slug"] for n in body["related"]] == ["paxos"]
+    assert len(body["cards"]) == 1
+    assert body["cards"][0]["saved"] is True
+    assert len(body["sources"]) == 1
+    assert body["sources"][0]["title"] == "Raft Paper"
+
+    # UUID lookup uses id = %s OR slug = %s
+    conn_uuid = FakeConn([
+        [(node_id, "Raft", "raft", "Understandable consensus.", "distributed-systems", 4)],
+        [],
+        [],
+        [],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn_uuid))
+    res = client.get(f"/nodes/{node_id}")
+    assert res.status_code == 200
+    assert "WHERE id = %s OR slug = %s" in conn_uuid.executed[0][0]
+
+
+# ---------------------------------------------------------------------------
+# Search & Graph
+# ---------------------------------------------------------------------------
+def test_search_empty_and_results(client, monkeypatch):
+    conn_empty = FakeConn([])
+    _patch_all_pools(monkeypatch, FakePool(conn_empty))
+    res = client.get("/search?q=%20%20")
+    assert res.status_code == 200
+    assert res.json() == {"query": "  ", "nodes": [], "cards": []}
+    assert conn_empty.executed == []
+
+    node_id = str(uuid4())
+    card_row = _sample_card_row(node_id=node_id, slug="caching", topic="caching")
+    conn = FakeConn([
+        [(node_id, "Caching", "caching", "Fast memory copies.", "caching", 1, 1.5)],
+        [(True,)],  # has_persona
+        [(*card_row, 0.9)],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn))
+    res = client.get("/search?q=caching&topic=caching&limit=5")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["query"] == "caching"
+    assert len(body["nodes"]) == 1
+    assert body["nodes"][0]["slug"] == "caching"
+    assert len(body["cards"]) == 1
+
+
+def test_graph_topic_filter(client, monkeypatch):
+    n1, n2 = str(uuid4()), str(uuid4())
+    conn = FakeConn([
+        [(n1, "Caching", "caching", "caching", 1), (n2, "Bloom Filter", "bloom-filter", "caching", 3)],
+        [(n2, n1, "used_in", 0.8)],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn))
+    res = client.get("/graph?topic=caching")
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["nodes"]) == 2
+    assert len(body["edges"]) == 1
+    assert "WHERE topic = %s" in conn.executed[0][0]
+    assert "WHERE nf.topic = %s AND nt.topic = %s" in conn.executed[1][0]
