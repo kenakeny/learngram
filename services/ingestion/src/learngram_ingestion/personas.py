@@ -19,7 +19,9 @@ from learngram_shared.llm.factory import get_llm
 from .generate import (
     MIN_QUALITY,
     RateLimiter,
+    _should_retry_quality,
     _truncate,
+    format_retry_feedback,
     generate_with_retry,
     judge_faithfulness,
     load_generation_rules,
@@ -102,7 +104,14 @@ def _grounding_str(grounding: list[dict]) -> str:
     return "\n".join(f'  - "{_truncate(g["content"], 1800)}"' for g in grounding)
 
 
-def generate_post(persona: dict, node: dict, grounding: list[dict], llm, limiter: RateLimiter) -> dict | None:
+def generate_post(
+    persona: dict,
+    node: dict,
+    grounding: list[dict],
+    llm,
+    limiter: RateLimiter,
+    feedback: str | None = None,
+) -> dict | None:
     """One post in the persona's voice. Returns {hook, body, judged} or None.
 
     `judged` is the text the faithfulness judge must verify: for the meme
@@ -120,6 +129,8 @@ def generate_post(persona: dict, node: dict, grounding: list[dict], llm, limiter
         style=STYLE_RULES[style],
         json_template=_JSON_TEMPLATES.get(style, _JSON_TEMPLATES["default"]),
     )
+    if feedback and feedback.strip():
+        prompt += format_retry_feedback(feedback)
     if style == "meme":
         fields = {"headline", "wrong_answer", "correction"}
     else:
@@ -188,6 +199,15 @@ def generate_posts_for_nodes(conn, nodes, personas, llm, embeddings, limiter,
                 continue
 
             quality, issue = judge_faithfulness(post["judged"], grounding, llm, limiter)
+            if _should_retry_quality(quality, issue):
+                retry_post = generate_post(p, node, grounding, llm, limiter, feedback=issue)
+                if retry_post:
+                    retry_quality, retry_issue = judge_faithfulness(
+                        retry_post["judged"], grounding, llm, limiter
+                    )
+                    if retry_quality >= quality:
+                        post, quality, issue = retry_post, retry_quality, retry_issue
+
             if quality < MIN_QUALITY:
                 print(f"rejected (faithfulness {quality:.1f}: {issue or 'below threshold'})")
                 continue

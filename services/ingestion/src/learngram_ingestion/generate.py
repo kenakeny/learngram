@@ -138,7 +138,27 @@ def _truncate(text: str, limit: int) -> str:
     return cut + "…"
 
 
-def build_prompt(node: dict, edges: list[dict], grounding: list[dict]) -> str:
+def format_retry_feedback(issue: str) -> str:
+    """Build the corrective block appended to a prompt on a single quality-gate retry."""
+    return (
+        "\n\nREVISION REQUIRED: A fact-checker rejected your previous draft for the "
+        f"following reason:\n- {issue.strip()}\n"
+        "Fix that specific issue using ONLY the source facts above. Keep all other "
+        "rules and JSON formatting intact."
+    )
+
+
+def _should_retry_quality(quality: float, issue: str) -> bool:
+    """Retry once only when the judge rejected with actionable feedback (not a judge error)."""
+    return quality < MIN_QUALITY and bool(issue) and not issue.startswith("judge failed:")
+
+
+def build_prompt(
+    node: dict,
+    edges: list[dict],
+    grounding: list[dict],
+    feedback: str | None = None,
+) -> str:
     related = [
         f"  - {e['related_name']} ({e['relationship_type'].replace('_', ' ')})"
         for e in edges[:5]
@@ -152,7 +172,7 @@ def build_prompt(node: dict, edges: list[dict], grounding: list[dict]) -> str:
         for g in grounding
     )
 
-    return PROMPT_TEMPLATE.format(
+    prompt = PROMPT_TEMPLATE.format(
         system=load_system_prompt(),
         name=node["name"],
         desc=node["short_description"],
@@ -160,12 +180,21 @@ def build_prompt(node: dict, edges: list[dict], grounding: list[dict]) -> str:
         related_str=related_str,
         grounding_str=grounding_str,
     )
+    if feedback and feedback.strip():
+        prompt += format_retry_feedback(feedback)
+    return prompt
 
 
-def generate_parts(node: dict, edges: list[dict], grounding: list[dict],
-                   llm, limiter: RateLimiter) -> dict | None:
+def generate_parts(
+    node: dict,
+    edges: list[dict],
+    grounding: list[dict],
+    llm,
+    limiter: RateLimiter,
+    feedback: str | None = None,
+) -> dict | None:
     """One LLM call → dict with the 5 brainrot parts, or None on failure."""
-    prompt = build_prompt(node, edges, grounding)
+    prompt = build_prompt(node, edges, grounding, feedback=feedback)
 
     try:
         schema = {
@@ -319,11 +348,23 @@ def generate_cards_for_nodes(conn, nodes, llm, embeddings, limiter,
             continue
 
         # Fact-check before shipping: score the technical content against the
-        # grounding and discard anything below MIN_QUALITY.
-        checked = "\n".join(
-            f"{f}: {parts[f]}" for f in ("explanation", "why_it_works", "takeaway", "meme_caption")
-        )
-        quality, issue = judge_faithfulness(checked, grounding, llm, limiter)
+        # grounding. If rejected with a reason, retry generation once with
+        # corrective feedback and re-judge before discarding.
+        def _checked_text(p: dict) -> str:
+            return "\n".join(
+                f"{f}: {p[f]}" for f in ("explanation", "why_it_works", "takeaway", "meme_caption")
+            )
+
+        quality, issue = judge_faithfulness(_checked_text(parts), grounding, llm, limiter)
+        if _should_retry_quality(quality, issue):
+            retry_parts = generate_parts(node, edges, grounding, llm, limiter, feedback=issue)
+            if retry_parts is not None:
+                retry_quality, retry_issue = judge_faithfulness(
+                    _checked_text(retry_parts), grounding, llm, limiter
+                )
+                if retry_quality >= quality:
+                    parts, quality, issue = retry_parts, retry_quality, retry_issue
+
         if quality < MIN_QUALITY:
             print(f"rejected (faithfulness {quality:.1f}: {issue or 'below threshold'})")
             continue

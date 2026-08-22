@@ -67,11 +67,24 @@ def run_pipeline(conn, doc_ids: list, progress=None) -> dict:
         for doc_id in processed_doc_ids:
             edges_added += auto_approve_edges(conn, doc_id)
 
-    # 2. Embed new nodes + chunk/embed the new documents (needed for RAG grounding).
+    # 2. Embed only newly touched nodes + chunk/embed only the processed documents
+    #    (needed for RAG grounding without scanning unrelated rows globally).
+    touched_doc_ids = [str(d) for d in processed_doc_ids]
+    touched_node_ids = (
+        [
+            str(r[0])
+            for r in conn.execute(
+                "SELECT DISTINCT node_id FROM source_links WHERE document_id = ANY(%s::uuid[])",
+                (touched_doc_ids,),
+            ).fetchall()
+        ]
+        if touched_doc_ids
+        else []
+    )
     progress("embed", "embedding concepts and sources")
-    embed_nodes(conn, embeddings, batch=16)
-    chunk_documents(conn, rechunk=False)
-    embed_chunks(conn, embeddings, batch=16)
+    embed_nodes(conn, embeddings, batch=16, node_ids=touched_node_ids)
+    chunk_documents(conn, rechunk=False, doc_ids=touched_doc_ids)
+    embed_chunks(conn, embeddings, batch=16, doc_ids=touched_doc_ids)
 
     # 3. One post per persona for the concepts this ingest introduced (no posts yet).
     new_nodes = conn.execute(

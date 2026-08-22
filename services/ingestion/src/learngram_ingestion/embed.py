@@ -29,10 +29,30 @@ def _batched(items: list, size: int):
         yield items[i:i + size]
 
 
-def embed_nodes(conn: psycopg.Connection, embeddings, batch: int) -> int:
-    rows = conn.execute(
-        "SELECT id, name, short_description FROM nodes WHERE embedding IS NULL"
-    ).fetchall()
+def embed_nodes(
+    conn: psycopg.Connection,
+    embeddings,
+    batch: int,
+    node_ids: list[str] | None = None,
+) -> int:
+    if node_ids is not None:
+        if not node_ids:
+            print("  nodes: none in scope")
+            return 0
+        id_strs = [str(nid) for nid in node_ids]
+        rows = conn.execute(
+            """
+            SELECT id, name, short_description
+            FROM nodes
+            WHERE embedding IS NULL
+              AND id = ANY(%s::uuid[])
+            """,
+            (id_strs,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, name, short_description FROM nodes WHERE embedding IS NULL"
+        ).fetchall()
     if not rows:
         print("  nodes: all embedded")
         return 0
@@ -53,9 +73,44 @@ def embed_nodes(conn: psycopg.Connection, embeddings, batch: int) -> int:
     return done
 
 
-def chunk_documents(conn: psycopg.Connection, rechunk: bool) -> int:
+def chunk_documents(
+    conn: psycopg.Connection,
+    rechunk: bool,
+    doc_ids: list[str] | None = None,
+) -> int:
     """Split documents into `document_chunks` rows (without embeddings yet)."""
-    if rechunk:
+    if doc_ids is not None:
+        if not doc_ids:
+            print("  chunks: no documents in scope")
+            return 0
+        id_strs = [str(did) for did in doc_ids]
+        if rechunk:
+            conn.execute(
+                "DELETE FROM document_chunks WHERE document_id = ANY(%s::uuid[])",
+                (id_strs,),
+            )
+            conn.commit()
+            docs = conn.execute(
+                """
+                SELECT id, cleaned_text
+                FROM documents
+                WHERE cleaned_text IS NOT NULL
+                  AND id = ANY(%s::uuid[])
+                """,
+                (id_strs,),
+            ).fetchall()
+        else:
+            docs = conn.execute(
+                """
+                SELECT d.id, d.cleaned_text
+                FROM documents d
+                WHERE d.cleaned_text IS NOT NULL
+                  AND d.id = ANY(%s::uuid[])
+                  AND NOT EXISTS (SELECT 1 FROM document_chunks c WHERE c.document_id = d.id)
+                """,
+                (id_strs,),
+            ).fetchall()
+    elif rechunk:
         conn.execute("TRUNCATE document_chunks")
         conn.commit()
         docs = conn.execute(
@@ -92,15 +147,36 @@ def chunk_documents(conn: psycopg.Connection, rechunk: bool) -> int:
     return total
 
 
-def embed_chunks(conn: psycopg.Connection, embeddings, batch: int) -> int:
-    rows = conn.execute(
-        """
-        SELECT c.id, c.content, d.title
-        FROM document_chunks c
-        JOIN documents d ON d.id = c.document_id
-        WHERE c.embedding IS NULL
-        """
-    ).fetchall()
+def embed_chunks(
+    conn: psycopg.Connection,
+    embeddings,
+    batch: int,
+    doc_ids: list[str] | None = None,
+) -> int:
+    if doc_ids is not None:
+        if not doc_ids:
+            print("  chunks: no documents in scope")
+            return 0
+        id_strs = [str(did) for did in doc_ids]
+        rows = conn.execute(
+            """
+            SELECT c.id, c.content, d.title
+            FROM document_chunks c
+            JOIN documents d ON d.id = c.document_id
+            WHERE c.embedding IS NULL
+              AND c.document_id = ANY(%s::uuid[])
+            """,
+            (id_strs,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT c.id, c.content, d.title
+            FROM document_chunks c
+            JOIN documents d ON d.id = c.document_id
+            WHERE c.embedding IS NULL
+            """
+        ).fetchall()
     if not rows:
         print("  chunks: all embedded")
         return 0
