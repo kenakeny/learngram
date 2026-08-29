@@ -22,6 +22,7 @@ generate      = "learngram_ingestion.generate:main"
 generate-posts = "learngram_ingestion.personas:main"
 ingest-file   = "learngram_ingestion.ingest_file:main"
 tune-analogies = "learngram_ingestion.tune_analogies:main"
+eval-cards    = "learngram_ingestion.eval_harness:main"
 
 [tool.uv.sources]
 learngram-shared = { workspace = true }
