@@ -114,24 +114,12 @@ def get_feed(
 
             where_sql = " AND ".join(where_clauses)
 
-            total = int(
-                conn.execute(
-                    f"""
-                    SELECT count(*)
-                    FROM cards c
-                    JOIN nodes n ON n.id = c.node_id
-                    LEFT JOIN personas p ON p.id = c.persona_id
-                    WHERE {where_sql}
-                    """,
-                    filter_params,
-                ).fetchone()[0]
-            )
-
             order_params: list = []
             if sort == "recent":
                 order_sql = "ORDER BY c.created_at DESC, c.id DESC"
                 select_sql = f"""
-                    SELECT {CARD_HYDRATED_SELECT}
+                    SELECT {CARD_HYDRATED_SELECT},
+                           COUNT(*) OVER() AS total_count
                     FROM cards c
                     JOIN nodes n ON n.id = c.node_id
                     LEFT JOIN personas p ON p.id = c.persona_id
@@ -146,7 +134,8 @@ def get_feed(
                 else:
                     order_sql = "ORDER BY random(), c.id"
                 select_sql = f"""
-                    SELECT {CARD_HYDRATED_SELECT}
+                    SELECT {CARD_HYDRATED_SELECT},
+                           COUNT(*) OVER() AS total_count
                     FROM cards c
                     JOIN nodes n ON n.id = c.node_id
                     LEFT JOIN personas p ON p.id = c.persona_id
@@ -184,7 +173,8 @@ def get_feed(
                         FROM interactions
                         WHERE card_id IS NOT NULL AND event_type = 'not_interested'
                     )
-                    SELECT {CARD_HYDRATED_SELECT}
+                    SELECT {CARD_HYDRATED_SELECT},
+                           COUNT(*) OVER() AS total_count
                     FROM cards c
                     JOIN nodes n ON n.id = c.node_id
                     LEFT JOIN personas p ON p.id = c.persona_id
@@ -210,6 +200,23 @@ def get_feed(
                 [*filter_params, *order_params, limit, offset],
             ).fetchall()
             cards = [row_to_feed_card(r) for r in rows]
+            if rows:
+                total = int(rows[0][17])
+            elif offset > 0:
+                total = int(
+                    conn.execute(
+                        f"""
+                        SELECT count(*)
+                        FROM cards c
+                        JOIN nodes n ON n.id = c.node_id
+                        LEFT JOIN personas p ON p.id = c.persona_id
+                        WHERE {where_sql}
+                        """,
+                        filter_params,
+                    ).fetchone()[0]
+                )
+            else:
+                total = 0
         else:
             if saved:
                 return FeedResponse(
