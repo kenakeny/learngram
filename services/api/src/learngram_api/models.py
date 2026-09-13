@@ -161,3 +161,81 @@ class IngestJob(BaseModel):
     message: str
     nodes_added: int
     cards_added: int
+
+
+class IngestUrlRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+
+
+class IngestUrlResponse(IngestJob):
+    job_id: str
+
+
+class TopicProgress(BaseModel):
+    topic: str
+    total_nodes: int
+    explored_nodes: int
+    cards: int
+    saved_cards: int
+    avg_quality: float
+
+
+class PersonaStats(BaseModel):
+    handle: str
+    display_name: str
+    avatar_color: str
+    post_count: int
+    upvotes: int
+    downvotes: int
+    approval_rate: float
+
+
+class StatsResponse(BaseModel):
+    total_nodes: int
+    total_cards: int
+    explored_nodes: int
+    saved_cards: int
+    total_feedback: int
+    upvotes: int
+    downvotes: int
+    approval_rate: float
+    topics: list[TopicProgress]
+    personas: list[PersonaStats]
+
+
+class FeedbackPersonaSummary(BaseModel):
+    handle: str
+    display_name: str
+    avatar_color: str
+    total: int
+    upvotes: int
+    downvotes: int
+    approval_rate: float
+
+
+class FeedbackTopicSummary(BaseModel):
+    topic: str
+    total: int
+    upvotes: int
+    downvotes: int
+    approval_rate: float
+
+
+class FeedbackCommentItem(BaseModel):
+    card_id: str
+    node_name: str
+    node_slug: str
+    persona_handle: Optional[str] = None
+    rating: Literal["up", "down"]
+    comment: str
+    created_at: str
+
+
+class FeedbackSummaryResponse(BaseModel):
+    total: int
+    upvotes: int
+    downvotes: int
+    approval_rate: float
+    by_persona: list[FeedbackPersonaSummary]
+    by_topic: list[FeedbackTopicSummary]
+    recent_comments: list[FeedbackCommentItem]

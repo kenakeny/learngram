@@ -11,6 +11,7 @@ from .routes.feedback import router as feedback_router
 from .routes.interactions import router as interactions_router
 from .routes.nodes import router as nodes_router
 from .routes.search import router as search_router
+from .routes.stats import router as stats_router
 
 
 @asynccontextmanager
@@ -45,3 +46,4 @@ app.include_router(feedback_router)
 app.include_router(interactions_router)
 app.include_router(nodes_router)
 app.include_router(search_router)
+app.include_router(stats_router)

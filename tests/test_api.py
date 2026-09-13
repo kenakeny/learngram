@@ -16,6 +16,7 @@ from learngram_api.routes import (
     interactions as interactions_route,
     nodes as nodes_route,
     search as search_route,
+    stats as stats_route,
 )
 
 
@@ -64,6 +65,7 @@ def _patch_all_pools(monkeypatch, pool: FakePool) -> None:
         interactions_route,
         nodes_route,
         search_route,
+        stats_route,
     ):
         monkeypatch.setattr(mod, "get_pool", lambda _p=pool: _p)
 
@@ -131,13 +133,12 @@ def test_health_degraded_returns_503(client, monkeypatch):
 # Feed, Topics, Personas
 # ---------------------------------------------------------------------------
 def test_feed_ranked_and_pagination(client, monkeypatch):
-    c1 = _sample_card_row(saved=True, user_rating="up", upvotes=5, downvotes=1)
-    c2 = _sample_card_row(slug="paxos", saved=False, user_rating=None, upvotes=1, downvotes=0)
+    c1 = (*_sample_card_row(saved=True, user_rating="up", upvotes=5, downvotes=1), 5)
+    c2 = (*_sample_card_row(slug="paxos", saved=False, user_rating=None, upvotes=1, downvotes=0), 5)
     conn = FakeConn([
         [(10,)],          # card_count
         [(True,)],        # has_persona
-        [(5,)],           # total matching
-        [c1, c2],         # page rows
+        [c1, c2],         # page rows with COUNT(*) OVER() total_count
     ])
     _patch_all_pools(monkeypatch, FakePool(conn))
 
@@ -153,37 +154,43 @@ def test_feed_ranked_and_pagination(client, monkeypatch):
     assert body["items"][0]["user_rating"] == "up"
     assert body["items"][0]["upvotes"] == 5
     assert body["items"][0]["downvotes"] == 1
-    # Verify ranked SQL uses ranking CTEs and deterministic tie-breaker
-    main_sql = conn.executed[3][0]
+    # Verify single-query COUNT(*) OVER() + ranked CTEs + deterministic tie-breaker
+    assert len(conn.executed) == 3
+    main_sql = conn.executed[2][0]
+    assert "COUNT(*) OVER()" in main_sql
     assert "engaged_nodes" in main_sql
     assert "not_int" in main_sql
     assert "c.id DESC" in main_sql
 
 
 def test_feed_recent_and_seeded_random(client, monkeypatch):
-    c1 = _sample_card_row()
+    c1 = (*_sample_card_row(), 1)
     # recent
-    conn_recent = FakeConn([[(1,)], [(True,)], [(1,)], [c1]])
+    conn_recent = FakeConn([[(1,)], [(True,)], [c1]])
     _patch_all_pools(monkeypatch, FakePool(conn_recent))
     res = client.get("/feed?sort=recent&limit=10&offset=0")
     assert res.status_code == 200
     assert res.json()["has_more"] is False
     assert res.json()["next_offset"] is None
-    assert "ORDER BY c.created_at DESC, c.id DESC" in conn_recent.executed[3][0]
+    assert len(conn_recent.executed) == 3
+    assert "COUNT(*) OVER()" in conn_recent.executed[2][0]
+    assert "ORDER BY c.created_at DESC, c.id DESC" in conn_recent.executed[2][0]
 
     # random with seed
-    conn_rand = FakeConn([[(1,)], [(True,)], [(1,)], [c1]])
+    conn_rand = FakeConn([[(1,)], [(True,)], [c1]])
     _patch_all_pools(monkeypatch, FakePool(conn_rand))
     res = client.get("/feed?sort=random&seed=42&limit=10&offset=0")
     assert res.status_code == 200
     assert res.json()["seed"] == 42
-    assert "md5(c.id::text || %s)" in conn_rand.executed[3][0]
-    assert "42" in conn_rand.executed[3][1]
+    assert len(conn_rand.executed) == 3
+    assert "COUNT(*) OVER()" in conn_rand.executed[2][0]
+    assert "md5(c.id::text || %s)" in conn_rand.executed[2][0]
+    assert "42" in conn_rand.executed[2][1]
 
 
 def test_feed_saved_filter_and_empty_fallback(client, monkeypatch):
-    c1 = _sample_card_row(saved=True)
-    conn = FakeConn([[(5,)], [(True,)], [(1,)], [c1]])
+    c1 = (*_sample_card_row(saved=True), 1)
+    conn = FakeConn([[(5,)], [(True,)], [c1]])
     _patch_all_pools(monkeypatch, FakePool(conn))
     res = client.get("/feed?saved=true&post_style=rant")
     assert res.status_code == 200
@@ -457,3 +464,214 @@ def test_graph_topic_filter(client, monkeypatch):
     assert len(body["edges"]) == 1
     assert "WHERE topic = %s" in conn.executed[0][0]
     assert "WHERE nf.topic = %s AND nt.topic = %s" in conn.executed[1][0]
+
+
+# ---------------------------------------------------------------------------
+# Wave 2: Stats & Feedback Summary
+# ---------------------------------------------------------------------------
+def test_stats_endpoint(client, monkeypatch):
+    conn = FakeConn([
+        # Overview KPIs
+        [(20, 45, 8, 5, 10, 8, 2)],
+        # Topics breakdown
+        [
+            ("distributed-systems", 10, 5, 25, 3, 0.8421),
+            ("caching", 10, 3, 20, 2, 0.75),
+        ],
+        # Personas breakdown
+        [
+            ("exhausted-senior", "Marcus", "#8a94a6", 20, 6, 1),
+            ("10x-engineer", "Aria", "#5aa87a", 15, 2, 1),
+        ],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn))
+
+    res = client.get("/stats")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_nodes"] == 20
+    assert body["total_cards"] == 45
+    assert body["explored_nodes"] == 8
+    assert body["saved_cards"] == 5
+    assert body["total_feedback"] == 10
+    assert body["upvotes"] == 8
+    assert body["downvotes"] == 2
+    assert body["approval_rate"] == 0.8
+    assert len(body["topics"]) == 2
+    assert body["topics"][0] == {
+        "topic": "distributed-systems",
+        "total_nodes": 10,
+        "explored_nodes": 5,
+        "cards": 25,
+        "saved_cards": 3,
+        "avg_quality": 0.842,
+    }
+    assert len(body["personas"]) == 2
+    assert body["personas"][0] == {
+        "handle": "exhausted-senior",
+        "display_name": "Marcus",
+        "avatar_color": "#8a94a6",
+        "post_count": 20,
+        "upvotes": 6,
+        "downvotes": 1,
+        "approval_rate": round(6 / 7, 4),
+    }
+
+
+def test_feedback_summary_endpoint(client, monkeypatch):
+    card_id = str(uuid4())
+    conn = FakeConn([
+        # Totals
+        [(5, 4, 1)],
+        # By persona
+        [("exhausted-senior", "Marcus", "#8a94a6", 5, 4, 1)],
+        # By topic
+        [("distributed-systems", 5, 4, 1)],
+        # Recent comments
+        [(card_id, "Raft", "raft", "exhausted-senior", "down", "needs concrete failure mode", "2026-12-05T18:00:00+00:00")],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn))
+
+    res = client.get("/feedback/summary")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total"] == 5
+    assert body["upvotes"] == 4
+    assert body["downvotes"] == 1
+    assert body["approval_rate"] == 0.8
+    assert body["by_persona"] == [
+        {
+            "handle": "exhausted-senior",
+            "display_name": "Marcus",
+            "avatar_color": "#8a94a6",
+            "total": 5,
+            "upvotes": 4,
+            "downvotes": 1,
+            "approval_rate": 0.8,
+        }
+    ]
+    assert body["by_topic"] == [
+        {
+            "topic": "distributed-systems",
+            "total": 5,
+            "upvotes": 4,
+            "downvotes": 1,
+            "approval_rate": 0.8,
+        }
+    ]
+    assert body["recent_comments"] == [
+        {
+            "card_id": card_id,
+            "node_name": "Raft",
+            "node_slug": "raft",
+            "persona_handle": "exhausted-senior",
+            "rating": "down",
+            "comment": "needs concrete failure mode",
+            "created_at": "2026-12-05T18:00:00+00:00",
+        }
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Wave 2: URL Ingest & SSRF Guard
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "ftp://example.com/file.txt",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "http://localhost/admin",
+        "http://sub.localhost:8000/test",
+        "http://127.0.0.1/secret",
+        "http://[::1]/secret",
+        "http://10.0.0.5/internal",
+        "http://172.16.0.1/internal",
+        "http://192.168.1.10/internal",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://service.internal/api",
+    ],
+)
+def test_ingest_url_ssrf_and_scheme_rejection(client, bad_url):
+    res = client.post("/ingest/url", json={"url": bad_url})
+    assert res.status_code == 400
+
+
+def test_ingest_url_valid_submission(client, monkeypatch):
+    ran = []
+    monkeypatch.setattr(
+        ingest_route,
+        "_run_url_job",
+        lambda jid, url, label: ran.append((jid, url, label)),
+    )
+    job_id = str(uuid4())
+    _patch_all_pools(monkeypatch, FakePool(FakeConn([[(job_id,)]])))
+
+    res = client.post(
+        "/ingest/url",
+        json={"url": "https://martinfowler.com/articles/patterns-of-distributed-systems/"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["id"] == job_id
+    assert body["job_id"] == job_id
+    assert body["filename"] == "martinfowler.com/articles/patterns-of-distributed-systems"
+    assert body["status"] == "pending"
+    assert ran == [
+        (
+            job_id,
+            "https://martinfowler.com/articles/patterns-of-distributed-systems/",
+            "martinfowler.com/articles/patterns-of-distributed-systems",
+        )
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Wave 2: Hybrid Search & Graceful Fallback
+# ---------------------------------------------------------------------------
+def test_search_hybrid_with_embeddings_and_fallback(client, monkeypatch):
+    node_id = str(uuid4())
+    card_row = _sample_card_row(node_id=node_id, slug="raft", topic="distributed-systems")
+
+    # 1) Hybrid mode with working embedding provider -> RRF SQL with pgvector
+    class DummyEmbedder:
+        def embed(self, texts: list[str], task: str = "document") -> list[list[float]]:
+            assert task == "query"
+            return [[0.1, 0.2, 0.3]]
+
+    monkeypatch.setattr(search_route, "get_embedding_provider", lambda: DummyEmbedder())
+    conn_hybrid = FakeConn([
+        [(node_id, "Raft", "raft", "Consensus algorithm.", "distributed-systems", 4, 0.032)],
+        [(True,)],  # has_persona
+        [(*card_row, 0.031)],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn_hybrid))
+
+    res = client.get("/search?q=consensus&mode=hybrid&limit=5")
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["nodes"]) == 1
+    assert len(body["cards"]) == 1
+    assert "embedding <=> %s::vector" in conn_hybrid.executed[0][0]
+    assert "FULL OUTER JOIN vec" in conn_hybrid.executed[0][0]
+    assert "n.embedding <=> %s::vector" in conn_hybrid.executed[2][0]
+
+    # 2) Hybrid mode when embedding provider fails -> graceful fallback to lexical
+    def _broken_provider():
+        raise RuntimeError("embedding service offline")
+
+    monkeypatch.setattr(search_route, "get_embedding_provider", _broken_provider)
+    conn_fallback = FakeConn([
+        [(node_id, "Raft", "raft", "Consensus algorithm.", "distributed-systems", 4, 1.2)],
+        [(True,)],  # has_persona
+        [(*card_row, 0.8)],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn_fallback))
+
+    res_fb = client.get("/search?q=consensus&mode=hybrid&limit=5")
+    assert res_fb.status_code == 200
+    body_fb = res_fb.json()
+    assert len(body_fb["nodes"]) == 1
+    assert len(body_fb["cards"]) == 1
+    assert "embedding <=> %s::vector" not in conn_fallback.executed[0][0]
+    assert "websearch_to_tsquery" in conn_fallback.executed[0][0]
