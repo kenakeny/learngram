@@ -30,6 +30,31 @@
   transition: background 0.1s;
 }
 .tweet-card:hover { background: var(--surface); }
+.feed-card-focused {
+  position: relative;
+  background: rgba(107, 154, 184, 0.05);
+  box-shadow:
+    inset 3px 0 0 #6b9ab8,
+    inset 0 0 0 1px rgba(107, 154, 184, 0.28);
+}
+
+/* ── Keyboard shortcut keycap ───────────────────────────────── */
+.kbd-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
 
 /* ── Engage button ──────────────────────────────────────────── */
 .engage-btn {

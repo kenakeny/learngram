@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowDownWideNarrow, Clock, Loader2, Shuffle, X } from "lucide-react";
 import { FeedCard } from "@/components/feed-card";
-import { fetchFeed } from "@/lib/api";
+import { fetchFeed, trackInteractionBestEffort } from "@/lib/api";
 import type {
   FeedCardData,
   FeedResponse,
@@ -73,8 +73,10 @@ export function TopicTabs({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [apiError, setApiError] = useState(initialApiError);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   // Sync state when server props change (e.g. clicking a topic/persona link in RightSidebar).
   useEffect(() => {
@@ -86,6 +88,7 @@ export function TopicTabs({
     setHasMore(initialFeed.has_more);
     setTotal(initialFeed.total);
     setApiError(initialApiError);
+    setFocusedIndex(null);
   }, [
     initialTopic,
     initialPersona,
@@ -93,6 +96,98 @@ export function TopicTabs({
     initialFeed,
     initialApiError,
   ]);
+
+  // Smoothly scroll focused card into view when navigating with j/k.
+  useEffect(() => {
+    if (focusedIndex === null) return;
+    const el = cardRefs.current[focusedIndex];
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [focusedIndex]);
+
+  // Feed keyboard shortcuts: j/k to move focus, g/Enter to open concept, / to search.
+  useEffect(() => {
+    function isTypingTarget(target: EventTarget | null): boolean {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target.isContentEditable
+      );
+    }
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTypingTarget(e.target) || isTypingTarget(document.activeElement)) {
+        return;
+      }
+
+      if (e.key === "/") {
+        e.preventDefault();
+        const input = document.getElementById(
+          "sidebar-search-input"
+        ) as HTMLInputElement | null;
+        if (input && input.offsetParent !== null) {
+          input.focus();
+          input.select();
+        } else {
+          router.push("/search");
+        }
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (focusedIndex !== null) {
+          setFocusedIndex(null);
+        }
+        return;
+      }
+
+      if (cards.length === 0) return;
+
+      if (e.key === "j") {
+        e.preventDefault();
+        setFocusedIndex((prev) =>
+          prev === null ? 0 : Math.min(prev + 1, cards.length - 1)
+        );
+        return;
+      }
+
+      if (e.key === "k") {
+        e.preventDefault();
+        setFocusedIndex((prev) =>
+          prev === null ? 0 : Math.max(prev - 1, 0)
+        );
+        return;
+      }
+
+      if (e.key === "g" || e.key === "Enter") {
+        if (focusedIndex === null) return;
+        const activeTag = document.activeElement?.tagName;
+        if (
+          e.key === "Enter" &&
+          (activeTag === "BUTTON" || activeTag === "A")
+        ) {
+          return;
+        }
+        const card = cards[focusedIndex];
+        if (!card) return;
+        e.preventDefault();
+        trackInteractionBestEffort({
+          node_id: card.node_id,
+          card_id: card.id,
+          event_type: "go_deeper",
+        });
+        router.push(`/concept/${encodeURIComponent(card.node_slug)}`);
+      }
+    }
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cards, focusedIndex, router]);
 
   // Abort any in-flight fetch on unmount.
   useEffect(() => {
@@ -121,6 +216,7 @@ export function TopicTabs({
       } else {
         setLoading(true);
         setApiError(false);
+        setFocusedIndex(null);
       }
 
       if (opts.syncUrl) {
@@ -468,8 +564,17 @@ export function TopicTabs({
         </div>
       ) : (
         <>
-          {cards.map((card) => (
-            <FeedCard key={card.id} card={card} />
+          {cards.map((card, idx) => (
+            <div
+              key={card.id}
+              ref={(el) => {
+                cardRefs.current[idx] = el;
+              }}
+              onClick={() => setFocusedIndex(idx)}
+              className={focusedIndex === idx ? "feed-card-focused" : undefined}
+            >
+              <FeedCard card={card} />
+            </div>
           ))}
 
           {hasMore && (

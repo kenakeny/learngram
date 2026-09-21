@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { Bookmark, House, Network, Search, Upload } from "lucide-react";
+import { BarChart3, Bookmark, House, Network, Search, Upload } from "lucide-react";
 import { usePathname } from "next/navigation";
 
 const items = [
   { icon: House, label: "Home", href: "/" },
   { icon: Search, label: "Explore", href: "/search" },
   { icon: Network, label: "Graph", href: "/graph" },
+  { icon: BarChart3, label: "Insights", href: "/stats" },
   { icon: Bookmark, label: "Bookmarks", href: "/saved" },
   { icon: Upload, label: "Ingest", href: "/ingest" },
 ];

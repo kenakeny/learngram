@@ -146,3 +146,73 @@ export interface SaveCardResponse {
   card_id: string;
   saved: boolean;
 }
+
+export interface TopicProgress {
+  topic: string;
+  total_nodes: number;
+  explored_nodes: number;
+  cards: number;
+  saved_cards: number;
+  avg_quality: number | null;
+}
+
+export interface PersonaStats {
+  handle: string;
+  display_name: string;
+  avatar_color?: string | null;
+  avatar_emoji?: string | null;
+  post_count: number;
+  upvotes: number;
+  downvotes: number;
+  approval_rate: number | null;
+}
+
+export interface StatsResponse {
+  total_nodes: number;
+  total_cards: number;
+  explored_nodes: number;
+  saved_cards: number;
+  total_feedback: number;
+  upvotes: number;
+  downvotes: number;
+  approval_rate: number | null;
+  topics: TopicProgress[];
+  personas: PersonaStats[];
+}
+
+export interface FeedbackPersonaBreakdown {
+  handle: string;
+  display_name?: string | null;
+  upvotes: number;
+  downvotes: number;
+  total?: number;
+  approval_rate?: number | null;
+}
+
+export interface FeedbackTopicBreakdown {
+  topic: string;
+  upvotes: number;
+  downvotes: number;
+  total?: number;
+  approval_rate?: number | null;
+}
+
+export interface FeedbackCommentItem {
+  card_id: string;
+  node_name: string;
+  node_slug: string;
+  persona_handle?: string | null;
+  rating: "up" | "down" | string;
+  comment: string | null;
+  created_at?: string | null;
+}
+
+export interface FeedbackSummaryResponse {
+  total: number;
+  upvotes: number;
+  downvotes: number;
+  approval_rate: number | null;
+  by_persona: FeedbackPersonaBreakdown[];
+  by_topic: FeedbackTopicBreakdown[];
+  recent_comments: FeedbackCommentItem[];
+}

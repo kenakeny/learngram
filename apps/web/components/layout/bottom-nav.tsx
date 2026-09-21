@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { Bookmark, House, Network, Search, Upload } from "lucide-react";
+import { BarChart3, Bookmark, House, Network, Search, Upload } from "lucide-react";
 import { usePathname } from "next/navigation";
 
 const items = [
   { icon: House, label: "Home", href: "/" },
   { icon: Search, label: "Search", href: "/search" },
   { icon: Network, label: "Graph", href: "/graph" },
+  { icon: BarChart3, label: "Insights", href: "/stats" },
   { icon: Bookmark, label: "Saved", href: "/saved" },
   { icon: Upload, label: "Ingest", href: "/ingest" },
 ];
@@ -44,7 +45,7 @@ export function BottomNav() {
               flexDirection: "column",
               alignItems: "center",
               gap: 3,
-              padding: "6px 12px",
+              padding: "6px 6px",
               color: active ? "var(--text)" : "var(--text-muted)",
               fontSize: 10,
               letterSpacing: "0.03em",

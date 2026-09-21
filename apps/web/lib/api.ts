@@ -1,6 +1,7 @@
 import type {
   FeedCardData,
   FeedResponse,
+  FeedbackSummaryResponse,
   GraphResponse,
   IngestJob,
   InteractionEventType,
@@ -9,6 +10,7 @@ import type {
   SaveCardResponse,
   SearchResponse,
   SortMode,
+  StatsResponse,
   TopicCount,
 } from "./types";
 
@@ -178,4 +180,26 @@ export async function uploadIngestFile(file: File): Promise<{ job_id: string }> 
     method: "POST",
     body: form,
   });
+}
+
+export async function ingestUrl(url: string): Promise<IngestJob> {
+  const res = await request<IngestJob & { job_id?: string }>("/ingest/url", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  return {
+    ...res,
+    id: res.id ?? res.job_id ?? "",
+  };
+}
+
+export async function getStats(signal?: AbortSignal): Promise<StatsResponse> {
+  return request<StatsResponse>("/stats", { signal });
+}
+
+export async function getFeedbackSummary(
+  signal?: AbortSignal
+): Promise<FeedbackSummaryResponse> {
+  return request<FeedbackSummaryResponse>("/feedback/summary", { signal });
 }

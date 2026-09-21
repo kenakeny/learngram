@@ -130,6 +130,7 @@ export function RightSidebar() {
             )}
           </div>
           <input
+            id="sidebar-search-input"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -156,6 +157,22 @@ export function RightSidebar() {
               boxSizing: "border-box",
             }}
           />
+          {!query && (
+            <span
+              aria-hidden="true"
+              className="kbd-key"
+              style={{
+                position: "absolute",
+                right: 12,
+                top: "50%",
+                transform: "translateY(-50%)",
+                pointerEvents: "none",
+                color: "var(--text-muted)",
+              }}
+            >
+              /
+            </span>
+          )}
           {query && (
             <button
               type="button"
@@ -489,6 +506,68 @@ export function RightSidebar() {
             );
           })
         )}
+      </div>
+
+      {/* Keyboard Shortcuts Legend */}
+      <div className="sidebar-card">
+        <div
+          className="sidebar-card-header"
+          style={{ fontSize: 14, padding: "12px 16px" }}
+        >
+          Keyboard shortcuts
+        </div>
+        <div
+          style={{
+            borderTop: "1px solid var(--border)",
+            padding: "10px 16px 12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            fontSize: 12,
+            color: "var(--text-muted)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <span>Next / previous card</span>
+            <span style={{ display: "inline-flex", gap: 4 }}>
+              <kbd className="kbd-key">j</kbd>
+              <kbd className="kbd-key">k</kbd>
+            </span>
+          </div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <span>Open concept</span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <kbd className="kbd-key">g</kbd>
+              <span>/</span>
+              <kbd className="kbd-key">Enter</kbd>
+            </span>
+          </div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <span>Focus search</span>
+            <kbd className="kbd-key">/</kbd>
+          </div>
+        </div>
       </div>
     </aside>
   );
