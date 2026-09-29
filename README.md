@@ -7,11 +7,13 @@ You feed it documents (scrape them or upload your own), an LLM pulls the concept
 
 ## Architecture
 
-- `apps/web` : the Next.js frontend 
-- `services/api` : FastAPI backend, serves the feed and handles ingestion/feedback
-- `services/ingestion` : all the pipeline jobs (scrape, extract, embed, generate)
+- `apps/web` : the Next.js frontend (ranked feed, `/concept/[slug]` rabbit hole, `/search`, `/graph`, `/saved`, `/stats`, `/ingest`)
+- `services/api` : FastAPI backend, serves the feed, search, stats, and handles file/URL ingestion & feedback
+- `services/ingestion` : all the pipeline jobs (scrape, extract, embed, generate, tune, eval)
 - `services/shared` : db pool, migrations, and the LLM/embedding adapters (Gemini or Ollama)
 - `db` : Postgres + pgvector, migrations and the starter seed graph
+
+For full Mermaid diagrams (system overview, RAG/quality-gate pipeline, 11-table ER schema, and the rabbit-hole/RLHF loop), see [`docs/architecture.md`](docs/architecture.md). For the evaluation & learning-retention harness, see [`docs/eval_harness.md`](docs/eval_harness.md).
 
 ## Running it 
 
@@ -59,9 +61,18 @@ uv run review             # approve the proposals into the graph (manual)
 uv run embed              # embed the nodes + chunk and embed the docs
 uv run generate           # write RAG-grounded cards for each node
 uv run generate-posts     # write the persona posts for each node
+uv run eval-cards         # audit style rules, judge vs human calibration, and graph health
 ```
 
-Some flags you'll want: `--limit N` on generate to only do a few, `--regen` to redo nodes that already have cards, `--rechunk` on embed to rebuild all the document chunks 
+Some flags you'll want: `--limit N` on generate to only do a few, `--regen` to redo nodes that already have cards, `--rechunk` on embed to rebuild all the document chunks, and `--json` or `--check` on `eval-cards` for machine-readable output / CI gating.
+
+If a card fails the faithfulness judge (`score < 0.6`), the generator retries once with the judge's feedback appended before giving up and discarding it.
+
+To run the test suite (API, pipeline, shared adapters, and eval harness):
+
+```powershell
+uv run pytest -v
+```
 
 ## How the RAG part works
 
@@ -111,7 +122,7 @@ uv run ingest-file notes.pdf --land-only # just save the docs, skip the pipeline
 
 Works with `.md .txt .pdf .docx .pptx .html`. Non-markdown gets converted with markitdown.
 
-Or just use the **Ingest** page in the web app where you drop a file and watch the progress bar. The API runs it as a background job so it doesn't block, and the new cards show up in the feed when it's done.
+Or just use the **Ingest** page in the web app where you can drop a file **or paste an article URL** and watch the progress bar. The API runs it as a background job so it doesn't block, and the new cards show up in the feed when it's done.
 
 ## Providers
 
@@ -124,15 +135,27 @@ Set `LLM_PROVIDER` and `EMBEDDING_PROVIDER` in `.env` : either `gemini` or `olla
 ## The API
 
 - `GET /health` : is it alive + can it reach the db
-- `GET /feed` : the feed, filtered by quality. takes `?topic=`, `?persona=`, `?limit=`
-- `GET /topics` : topics with counts
+- `GET /feed` : ranked/paginated feed filtered by quality (`>= 0.6`). takes `?sort=ranked|recent|random`, `?topic=`, `?persona=`, `?post_style=`, `?saved=true`, `?limit=`, `?offset=`, `?seed=`
+- `GET /nodes/{slug}` : rabbit-hole concept detail (cards, incoming/outgoing graph neighbors, and grounded sources)
+- `GET /search` : search concepts and cards (`?q=`, `?topic=`, `?limit=`, `?mode=lexical|hybrid` with pgvector RRF + lexical fallback)
+- `GET /topics` : topics with card/node counts
 - `GET /personas` : the accounts with post counts
-- `GET /graph` : nodes + edges for the graph page
-- `POST /ingest` / `GET /ingest/{id}` : upload a file, then poll the job
-- `POST /feedback` : save a 👍/👎 on a card
+- `GET /graph` : nodes + edges for the graph page (optional `?topic=`)
+- `GET /stats` : learning progress dashboard metrics (explored concepts, saved cards, approval rate, per-topic mastery, per-persona stats)
+- `GET /feedback/summary` : feedback breakdown by persona/topic + recent comment notes
+- `POST /cards/{card_id}/save` : toggle bookmark on a card
+- `POST /interactions` : log `view`, `linger`, `save`, `not_interested`, or `go_deeper` events
+- `POST /feedback` : save a 👍/👎 (and optional note) on a card
+- `POST /ingest` / `POST /ingest/url` / `GET /ingest` / `GET /ingest/{id}` : upload a file or submit an article URL, list recent jobs, and poll job status
 
 ## Status
 
-Working: the schema + seed graph, scraping and file upload, LLM extraction into the graph, RAG card generation with the fact-check gate, the personas, and the feedback tuning loop.
+Working:
+- Schema + seed graph, scraping, file upload, and URL ingestion (with SSRF guard + background jobs)
+- LLM extraction into the knowledge graph (two-pass node/edge promotion + scoped embedding)
+- RAG card & persona generation with `generation_rules.md`, faithfulness judge + retry-with-feedback, and feed quality gate (`>= 0.6`)
+- Ranked & paginated feed (`ranked` / `recent` / `random`), bookmarks (`/saved`), keyboard shortcuts (`j`/`k`/`g`/`/`), and the rabbit-hole concept explorer (`/concept/[slug]`)
+- Full-text & hybrid semantic search (`/search`), interactive knowledge graph (`/graph`), and learning progress dashboard (`/stats`)
+- RLHF feedback tuning loop (`tune-analogies`), evaluation harness (`eval-cards`), and pytest suite (`uv run pytest -v`)
 
-Not done yet: the "rabbit hole" , clicking go-deeper on a card to walk the graph, ranking the feed properly, and search.
+Next up: active-recall micro-quizzes & spaced-repetition scheduling (see [`docs/eval_harness.md`](docs/eval_harness.md) Layer 4).
