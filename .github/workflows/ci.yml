@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-tests:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync
+
+      - name: Run pytest
+        run: uv run pytest -v
+
+      - name: Verify eval CLI entrypoint
+        run: uv run eval-cards --help
+
+  db-migrations:
+    name: DB migrations & seed
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: learngram
+          POSTGRES_PASSWORD: learngram
+          POSTGRES_DB: learngram
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U learngram -d learngram"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgresql://learngram:learngram@localhost:5432/learngram
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync
+
+      - name: Run migrations
+        run: uv run migrate
+
+      - name: Run seed twice (idempotency check)
+        run: |
+          uv run seed
+          uv run seed
+
+      - name: Smoke-test eval harness against fresh DB
+        run: uv run eval-cards --json
+
+  web-build:
+    name: Web typecheck & build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix apps/web ci
+
+      - name: TypeScript typecheck
+        run: npx --prefix apps/web tsc --noEmit
+
+      - name: Next.js production build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+        run: npm --prefix apps/web run build

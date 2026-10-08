@@ -1,0 +1,86 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Pre-deploy verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Run Python test suite
+        run: |
+          uv sync
+          uv run pytest -v
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Build frontend
+        env:
+          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || 'http://localhost:8000' }}
+        run: |
+          npm --prefix apps/web ci
+          npm --prefix apps/web run build
+
+  deploy-api:
+    name: Trigger API deploy hook
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call API deploy webhook (if configured)
+        env:
+          DEPLOY_API_HOOK_URL: ${{ secrets.DEPLOY_API_HOOK_URL }}
+        run: |
+          if [ -n "$DEPLOY_API_HOOK_URL" ]; then
+            curl -fsSL -X POST "$DEPLOY_API_HOOK_URL"
+          else
+            echo "DEPLOY_API_HOOK_URL secret not set; skipping API deploy."
+          fi
+
+  deploy-web:
+    name: Trigger Web deploy hook
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call Web deploy webhook (if configured)
+        env:
+          DEPLOY_WEB_HOOK_URL: ${{ secrets.DEPLOY_WEB_HOOK_URL }}
+        run: |
+          if [ -n "$DEPLOY_WEB_HOOK_URL" ]; then
+            curl -fsSL -X POST "$DEPLOY_WEB_HOOK_URL"
+          else
+            echo "DEPLOY_WEB_HOOK_URL secret not set; skipping Web deploy."
+          fi
+
+  release:
+    name: Create GitHub Release
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
