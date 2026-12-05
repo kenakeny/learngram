@@ -19,11 +19,13 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
         with:
+          version: "latest"
+          python-version: "3.12"
           enable-cache: true
 
       - name: Run Python test suite
         run: |
-          uv sync
+          uv sync --all-packages
           uv run pytest -v
 
       - name: Set up Node
@@ -34,11 +36,12 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
 
       - name: Build frontend
+        working-directory: apps/web
         env:
           NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || 'http://localhost:8000' }}
         run: |
-          npm --prefix apps/web ci
-          npm --prefix apps/web run build
+          npm ci
+          npm run build
 
   deploy-api:
     name: Trigger API deploy hook
