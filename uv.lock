@@ -16,6 +16,7 @@ resolution-markers = [
 members = [
     "learngram-api",
     "learngram-ingestion",
+    "learngram-mcp",
     "learngram-shared",
 ]
 
@@ -702,6 +703,11 @@ requires-dist = [
     { name = "rich", specifier = ">=13.0" },
     { name = "trafilatura", specifier = ">=1.12" },
 ]
+
+[[package]]
+name = "learngram-mcp"
+version = "0.1.0"
+source = { editable = "services/mcp" }
 
 [[package]]
 name = "learngram-shared"

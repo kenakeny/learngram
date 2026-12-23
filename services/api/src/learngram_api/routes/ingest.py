@@ -12,8 +12,9 @@ the frontend polls the job row for progress.
 import html as html_lib
 import ipaddress
 import re
+import socket
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from uuid import UUID
 
 import httpx
@@ -35,6 +36,8 @@ _JOB_COLS = ("status", "step", "message", "nodes_added", "cards_added")
 ALLOWED_EXTENSIONS = {".md", ".markdown", ".txt", ".pdf", ".docx", ".pptx", ".html", ".htm"}
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
 _READ_CHUNK_BYTES = 1024 * 1024  # 1 MB
+MAX_URL_FETCH_BYTES = 5 * 1024 * 1024  # 5 MB of HTML is plenty for one article
+MAX_URL_REDIRECTS = 5
 
 _SCRIPT_STYLE_RE = re.compile(r"<(script|style|noscript)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -72,14 +75,7 @@ def _validate_ingest_url(raw_url: str) -> tuple[str, str]:
     except ValueError:
         ip = None
 
-    if ip is not None and (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    ):
+    if ip is not None and not _is_public_ip(ip):
         raise HTTPException(
             status_code=400,
             detail="private, loopback, and reserved IP addresses are not allowed",
@@ -88,6 +84,57 @@ def _validate_ingest_url(raw_url: str) -> tuple[str, str]:
     path = parsed.path.rstrip("/")
     label = f"{host}{path}" if path else host
     return url, label[:120]
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True only for globally routable unicast addresses (also unwraps ::ffff:a.b.c.d)."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+def _resolve_public_host(host: str, port: int) -> None:
+    """Resolve host and refuse if ANY address it maps to is non-public.
+
+    Blocks DNS names that point at internal targets (e.g. 127.0.0.1.nip.io or a
+    record aimed at 169.254.169.254), which a hostname-string check can't see.
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as e:
+        raise ValueError(f"could not resolve host {host!r}") from e
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]  # drop IPv6 zone id
+        if not _is_public_ip(ipaddress.ip_address(addr)):
+            raise ValueError(f"host {host!r} resolves to a non-public address")
+
+
+def _fetch_public_url(url: str) -> httpx.Response:
+    """GET url, validating every redirect hop and capping the body size.
+
+    Redirects are followed by hand so each target is checked *before* we
+    connect to it; the body is streamed so a huge page can't exhaust memory.
+    """
+    with httpx.Client(timeout=20, follow_redirects=False, headers={"User-Agent": "learngram-bot/0.1"}) as client:
+        for _ in range(MAX_URL_REDIRECTS + 1):
+            _validate_ingest_url(url)
+            parsed = urlparse(url)
+            _resolve_public_host(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+            with client.stream("GET", url) as resp:
+                if resp.is_redirect:
+                    url = urljoin(url, resp.headers["location"])
+                    continue
+                resp.raise_for_status()
+                declared = resp.headers.get("content-length")
+                if declared and declared.isdigit() and int(declared) > MAX_URL_FETCH_BYTES:
+                    raise ValueError("page too large to ingest")
+                body = bytearray()
+                for chunk in resp.iter_bytes():
+                    body.extend(chunk)
+                    if len(body) > MAX_URL_FETCH_BYTES:
+                        raise ValueError("page too large to ingest")
+                return httpx.Response(resp.status_code, headers=resp.headers, content=bytes(body), request=resp.request)
+    raise ValueError(f"too many redirects (max {MAX_URL_REDIRECTS})")
 
 
 def _extract_text_from_html(html_text: str, fallback_title: str) -> tuple[str, str]:
@@ -136,15 +183,7 @@ def _run_url_job(job_id: str, url: str, label: str) -> None:
 
     try:
         set_status(status="running", step="fetch", message=f"fetching {label}")
-        resp = httpx.get(
-            url,
-            timeout=20,
-            follow_redirects=True,
-            headers={"User-Agent": "learngram-bot/0.1"},
-        )
-        resp.raise_for_status()
-        # Re-validate final redirect destination against SSRF guard
-        _validate_ingest_url(str(resp.url))
+        resp = _fetch_public_url(url)
 
         set_status(step="extract_text", message="extracting article text")
         title, cleaned_text = _extract_text_from_html(resp.text, label)

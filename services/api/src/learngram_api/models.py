@@ -239,3 +239,24 @@ class FeedbackSummaryResponse(BaseModel):
     by_persona: list[FeedbackPersonaSummary]
     by_topic: list[FeedbackTopicSummary]
     recent_comments: list[FeedbackCommentItem]
+
+
+class QuizGroundingChunk(BaseModel):
+    document_title: str
+    source_url: Optional[str] = None
+    content: str
+
+
+class QuizCandidate(BaseModel):
+    node: NodeSummary
+    reason: str
+    saved_count: int = 0
+    last_reviewed_at: Optional[str] = None
+    prerequisites: list[NodeSummary] = []
+    cards: list[FeedCard] = []
+    grounding_chunks: list[QuizGroundingChunk] = []
+
+
+class QuizNextResponse(BaseModel):
+    items: list[QuizCandidate]
+    total_candidates: int

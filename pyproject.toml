@@ -1,5 +1,5 @@
 [tool.uv.workspace]
-members = ["services/shared", "services/api", "services/ingestion"]
+members = ["services/shared", "services/api", "services/ingestion", "services/mcp"]
 
 [tool.uv.sources]
 learngram-shared = { workspace = true }

@@ -12,6 +12,7 @@ from .routes.interactions import router as interactions_router
 from .routes.nodes import router as nodes_router
 from .routes.search import router as search_router
 from .routes.stats import router as stats_router
+from .routes.quiz import router as quiz_router
 
 
 @asynccontextmanager
@@ -47,3 +48,4 @@ app.include_router(interactions_router)
 app.include_router(nodes_router)
 app.include_router(search_router)
 app.include_router(stats_router)
+app.include_router(quiz_router)

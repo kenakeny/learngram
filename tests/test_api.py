@@ -15,6 +15,7 @@ from learngram_api.routes import (
     ingest as ingest_route,
     interactions as interactions_route,
     nodes as nodes_route,
+    quiz as quiz_route,
     search as search_route,
     stats as stats_route,
 )
@@ -64,6 +65,7 @@ def _patch_all_pools(monkeypatch, pool: FakePool) -> None:
         ingest_route,
         interactions_route,
         nodes_route,
+        quiz_route,
         search_route,
         stats_route,
     ):
@@ -675,3 +677,135 @@ def test_search_hybrid_with_embeddings_and_fallback(client, monkeypatch):
     assert len(body_fb["cards"]) == 1
     assert "embedding <=> %s::vector" not in conn_fallback.executed[0][0]
     assert "websearch_to_tsquery" in conn_fallback.executed[0][0]
+
+
+# ---------------------------------------------------------------------------
+# Active-recall quiz candidate selection (Agent Skill support)
+# ---------------------------------------------------------------------------
+def test_quiz_next_returns_grounded_candidates(client, monkeypatch):
+    node_id = str(uuid4())
+    prereq_id = str(uuid4())
+    card_row = _sample_card_row(node_id=node_id, slug="raft", topic="distributed-systems", saved=True)
+
+    conn = FakeConn([
+        # 1. candidate nodes
+        [(node_id, "Raft", "raft", "Consensus algorithm.", "distributed-systems", 3, 2, 1, 0, "2026-07-01T12:00:00", 5)],
+        # 2. prerequisites
+        [(prereq_id, "Replication", "replication", "Copying data across nodes.", "distributed-systems", 1)],
+        # 3. cards
+        [card_row],
+        # 4. grounding chunks
+        [("System Design Primer", "https://example.com/raft", "Raft elects a leader via majority quorum.")],
+    ])
+    _patch_all_pools(monkeypatch, FakePool(conn))
+
+    res = client.get("/quiz/next?topic=distributed-systems&limit=2")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_candidates"] == 5
+    assert len(body["items"]) == 1
+    item = body["items"][0]
+    assert item["node"]["slug"] == "raft"
+    assert "Saved concept" in item["reason"]
+    assert item["saved_count"] == 2
+    assert item["prerequisites"][0]["slug"] == "replication"
+    assert len(item["cards"]) == 1
+    assert item["grounding_chunks"][0]["document_title"] == "System Design Primer"
+
+
+def test_quiz_next_empty(client, monkeypatch):
+    conn = FakeConn([[]])
+    _patch_all_pools(monkeypatch, FakePool(conn))
+
+    res = client.get("/quiz/next")
+    assert res.status_code == 200
+    assert res.json() == {"items": [], "total_candidates": 0}
+
+
+# ---------------------------------------------------------------------------
+# URL fetch: DNS-resolution guard, per-hop redirect checks, size cap
+# ---------------------------------------------------------------------------
+import socket as _socket
+
+import httpx as _httpx
+
+
+def _fake_dns(mapping):
+    def getaddrinfo(host, port, *a, **kw):
+        if host not in mapping:
+            raise _socket.gaierror("unknown host")
+        return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", (mapping[host], port))]
+
+    return getaddrinfo
+
+
+def _mock_client(monkeypatch, handler, seen):
+    real_client = _httpx.Client
+
+    def record(request):
+        seen.append(str(request.url))
+        return handler(request)
+
+    monkeypatch.setattr(
+        ingest_route.httpx,
+        "Client",
+        lambda **kw: real_client(transport=_httpx.MockTransport(record), **kw),
+    )
+
+
+@pytest.mark.parametrize("internal_ip", ["127.0.0.1", "169.254.169.254", "10.1.2.3", "100.64.0.1"])
+def test_fetch_blocks_dns_names_resolving_to_internal_ips(monkeypatch, internal_ip):
+    monkeypatch.setattr(ingest_route.socket, "getaddrinfo", _fake_dns({"evil.example": internal_ip}))
+    seen = []
+    _mock_client(monkeypatch, lambda r: _httpx.Response(200, text="secret"), seen)
+    with pytest.raises(ValueError, match="non-public"):
+        ingest_route._fetch_public_url("http://evil.example/")
+    assert seen == []  # never connected
+
+
+def test_fetch_blocks_redirect_to_internal_before_connecting(monkeypatch):
+    monkeypatch.setattr(ingest_route.socket, "getaddrinfo", _fake_dns({"good.example": "93.184.216.34"}))
+    seen = []
+    _mock_client(
+        monkeypatch,
+        lambda r: _httpx.Response(302, headers={"location": "http://169.254.169.254/latest/meta-data/"}),
+        seen,
+    )
+    with pytest.raises(Exception):
+        ingest_route._fetch_public_url("http://good.example/start")
+    assert seen == ["http://good.example/start"]
+
+
+def test_fetch_follows_public_redirect_and_returns_body(monkeypatch):
+    monkeypatch.setattr(ingest_route.socket, "getaddrinfo", _fake_dns({"good.example": "93.184.216.34"}))
+    seen = []
+
+    def handler(r):
+        if r.url.path == "/start":
+            return _httpx.Response(301, headers={"location": "/article"})
+        return _httpx.Response(200, text="<title>Hi</title><p>body</p>")
+
+    _mock_client(monkeypatch, handler, seen)
+    resp = ingest_route._fetch_public_url("http://good.example/start")
+    assert resp.status_code == 200 and "body" in resp.text
+    assert seen == ["http://good.example/start", "http://good.example/article"]
+
+
+def test_fetch_rejects_oversized_body(monkeypatch):
+    monkeypatch.setattr(ingest_route.socket, "getaddrinfo", _fake_dns({"good.example": "93.184.216.34"}))
+    monkeypatch.setattr(ingest_route, "MAX_URL_FETCH_BYTES", 1000)
+    _mock_client(monkeypatch, lambda r: _httpx.Response(200, content=b"x" * 5000), [])
+    with pytest.raises(ValueError, match="too large"):
+        ingest_route._fetch_public_url("http://good.example/big")
+
+
+def test_fetch_rejects_redirect_loop(monkeypatch):
+    monkeypatch.setattr(ingest_route.socket, "getaddrinfo", _fake_dns({"good.example": "93.184.216.34"}))
+    _mock_client(monkeypatch, lambda r: _httpx.Response(302, headers={"location": "/again"}), [])
+    with pytest.raises(ValueError, match="too many redirects"):
+        ingest_route._fetch_public_url("http://good.example/")
+
+
+def test_validate_rejects_ipv4_mapped_ipv6_loopback(client):
+    res = client.post("/ingest/url", json={"url": "http://[::ffff:127.0.0.1]/"})
+    assert res.status_code == 400

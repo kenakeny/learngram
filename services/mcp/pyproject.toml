@@ -1,0 +1,15 @@
+[project]
+name = "learngram-mcp"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+learngram-mcp = "learngram_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/learngram_mcp"]
